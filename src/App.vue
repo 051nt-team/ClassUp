@@ -72,6 +72,14 @@ import type { CourseStatus, PeriodSlot } from './schedule';
 import { pushScheduleWidget, requestPinScheduleWidget } from './widget';
 import { buildShareText, parseShareInput, shareTimetableText } from './share';
 import type { SharedTimetable } from './share';
+import {
+  checkForUpdate,
+  loadUpdateCache,
+  openExternalUrl,
+  saveUpdateCache,
+  shouldAutoCheck,
+} from './update';
+import type { UpdateRelease } from './update';
 
 interface JwxtImportPlugin {
   importTimetable(options: { username: string; password: string }): Promise<{
@@ -90,6 +98,14 @@ const authorLine = typeof packageInfo.author === 'string' ? packageInfo.author :
 const authorEmail = /<([^>]+)>/.exec(authorLine)?.[1] ?? '';
 const authorName = authorLine.replace(/<[^>]+>/, '').trim() || 'suiya111';
 const appVersion = packageInfo.version;
+
+const showUpdate = ref(false);
+const updateChecking = ref(false);
+const updateRelease = ref<UpdateRelease | null>(null);
+const updateStatusText = ref('');
+const updateStatusFailed = ref(false);
+const updateOpenError = ref('');
+let autoUpdateTimer: number | undefined;
 
 type Page = 'week' | 'day';
 type MotionDirection = 'next' | 'prev';
@@ -342,6 +358,18 @@ interface GroupRowLayout {
   periodRows: Array<PeriodSlot & { row: number }>;
 }
 
+interface PeriodRowBlock {
+  key: string;
+  /** 大节包含的小节编号，例如 "1-2" */
+  label: string;
+  /** 大节开始时间（第一小节开始） */
+  start: string;
+  /** 大节结束时间（第二小节结束） */
+  end: string;
+  row: number;
+  span: number;
+}
+
 function buildRowLayout(startRow: number): GroupRowLayout[] {
   let row = startRow;
   return PERIOD_GROUPS.map((group) => {
@@ -364,6 +392,35 @@ const weekSlotRows = computed(() =>
 const daySlotRows = computed(() =>
   dayRowLayout.value.flatMap((group) => group.periodRows),
 );
+
+/**
+ * 主页面/每日课程的时间列按「大节」显示：
+ * 每两小节合成一个时间块（1-2 → 08:00–09:45），但网格仍保留 8+2 个小节行和单元格，
+ * 课程块跨连续两行。这样左侧时间与小组件、今日进度面板中的时间一致，
+ * 不再只显示 08:00/08:55 之类的小节开始时间。
+ */
+function buildPeriodBlocks(layout: GroupRowLayout[]): PeriodRowBlock[] {
+  const blocks: PeriodRowBlock[] = [];
+  for (const group of layout) {
+    const rows = group.periodRows;
+    for (let i = 0; i < rows.length; i += 2) {
+      const first = rows[i];
+      const last = rows[i + 1] ?? first;
+      blocks.push({
+        key: `${first.period}-${last.period}`,
+        label: first.period === last.period ? `${first.period}` : `${first.period}-${last.period}`,
+        start: first.start,
+        end: last.end,
+        row: first.row,
+        span: last.row - first.row + 1,
+      });
+    }
+  }
+  return blocks;
+}
+
+const weekPeriodBlocks = computed(() => buildPeriodBlocks(weekRowLayout.value));
+const dayPeriodBlocks = computed(() => buildPeriodBlocks(dayRowLayout.value));
 
 function buildRowTemplate(
   layout: GroupRowLayout[],
@@ -695,15 +752,31 @@ interface CourseForm {
   weeksText: string;
 }
 
+/**
+ * 学校课表上“一节课”通常由连续两个小节组成：
+ * (1,2) → 08:00–09:45、(3,4) → 10:15–12:00、(5,6) → 14:30–16:15、
+ * (7,8) → 16:35–18:20、(9,10) → 18:25–20:10。
+ * 点击任一空白格新建课程时，默认选中所属的那一对连续小节；
+ * 底层仍按小节存储 start/end，这样已有导入数据和旧课程无需迁移。
+ */
+function pairRangeForPeriod(period: number): { start: number; end: number } {
+  const total = PERIODS.length;
+  const clamped = Math.min(total, Math.max(1, Math.trunc(period)));
+  const start = clamped % 2 === 0 ? clamped - 1 : clamped;
+  return { start, end: Math.min(total, start + 1) };
+}
+
 function emptyForm(day = 1, start = 1): CourseForm {
+  // 无论是点击哪一个小节，都归一为它所属的连续两小节（例如点到第 4 节 → 第 3-4 节）。
+  const pair = pairRangeForPeriod(start);
   return {
     name: '',
     teacher: '',
     room: '',
-    color: COURSE_COLORS[(day + start) % COURSE_COLORS.length],
+    color: COURSE_COLORS[(day + pair.start) % COURSE_COLORS.length],
     day,
-    start,
-    end: start,
+    start: pair.start,
+    end: pair.end,
     weeksText: '',
   };
 }
@@ -1199,6 +1272,91 @@ async function removeReminder(reminder: Reminder) {
   await cancelReminderNotification(reminder.notificationId);
 }
 
+// ---------- 检查更新 ----------
+
+async function runUpdateCheck(source: 'manual' | 'auto') {
+  if (updateChecking.value) return;
+  const cache = loadUpdateCache();
+  if (source === 'auto' && !shouldAutoCheck(cache)) return;
+
+  updateChecking.value = true;
+  if (source === 'manual') {
+    updateStatusFailed.value = false;
+    updateStatusText.value = '正在检查更新…';
+  }
+
+  try {
+    const result = await checkForUpdate(appVersion);
+    saveUpdateCache({ ...cache, lastCheckedAt: Date.now() });
+    if (result.hasUpdate) {
+      updateRelease.value = result.release;
+      updateOpenError.value = '';
+      if (source === 'manual') {
+        updateStatusText.value = `发现新版本 v${result.release.version}`;
+      }
+      if (
+        source === 'manual' ||
+        cache.dismissedVersion !== result.release.version
+      ) {
+        showUpdate.value = true;
+      }
+    } else if (source === 'manual') {
+      updateStatusFailed.value = false;
+      updateStatusText.value = `当前已是最新版本 v${appVersion}`;
+      updateRelease.value = null;
+    }
+  } catch (err) {
+    // 自动检查失败保持静默；手动检查展示原因，24 小时内不再自动重试
+    saveUpdateCache({ ...cache, lastCheckedAt: Date.now() });
+    if (source === 'manual') {
+      updateStatusFailed.value = true;
+      updateStatusText.value =
+        errorText(err) || '检查更新失败，请稍后重试';
+    }
+  } finally {
+    updateChecking.value = false;
+  }
+}
+
+function checkUpdatesManually() {
+  void runUpdateCheck('manual');
+}
+
+function autoCheckForUpdates() {
+  void runUpdateCheck('auto');
+}
+
+function closeUpdateModal() {
+  if (updateRelease.value) {
+    const cache = loadUpdateCache();
+    saveUpdateCache({
+      ...cache,
+      dismissedVersion: updateRelease.value.version,
+    });
+  }
+  showUpdate.value = false;
+  updateOpenError.value = '';
+}
+
+async function openUpdateLink(url: string | null | undefined) {
+  if (!url) return;
+  updateOpenError.value = '';
+  try {
+    await openExternalUrl(url);
+  } catch (err) {
+    updateOpenError.value =
+      errorText(err) || '无法打开链接，请手动访问 GitHub Releases';
+  }
+}
+
+function downloadUpdate() {
+  void openUpdateLink(updateRelease.value?.apkUrl);
+}
+
+function openReleasePage() {
+  void openUpdateLink(updateRelease.value?.htmlUrl);
+}
+
 // ---------- 外观：壁纸与主题色 ----------
 
 const showAppearance = ref(false);
@@ -1208,6 +1366,8 @@ const wallpaperInput = ref<HTMLInputElement | null>(null);
 
 function openAppearance() {
   appearanceError.value = '';
+  updateStatusText.value = '';
+  updateStatusFailed.value = false;
   showAppearance.value = true;
 }
 
@@ -1375,6 +1535,7 @@ function refreshOnForeground() {
   now.value = new Date();
   scheduleClockTick();
   syncViewWeekToCurrent(now.value);
+  autoCheckForUpdates();
 }
 
 function handleVisibilityChange() {
@@ -1401,6 +1562,9 @@ onMounted(() => {
   now.value = new Date();
   syncViewWeekToCurrent(now.value);
   scheduleClockTick();
+  autoUpdateTimer = window.setTimeout(() => {
+    autoCheckForUpdates();
+  }, 1500);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleWindowFocus);
   void migrateReminderSchedules(reminders.value);
@@ -1410,6 +1574,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (clockTimer) window.clearTimeout(clockTimer);
   if (dayMotionTimer) window.clearTimeout(dayMotionTimer);
+  if (autoUpdateTimer) window.clearTimeout(autoUpdateTimer);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('focus', handleWindowFocus);
 });
@@ -1543,11 +1708,18 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <!-- 时间列按大节显示（两小节合并），但下方仍保留每个小节的空白格 -->
+        <div
+          v-for="block in weekPeriodBlocks"
+          :key="'period-block-' + block.key"
+          class="period period-block"
+          :style="{ gridColumn: 1, gridRow: `${block.row} / span ${block.span}` }"
+        >
+          <span class="period-index">{{ block.label }}</span>
+          <span class="period-time">{{ block.start }}–{{ block.end }}</span>
+        </div>
+
         <template v-for="slot in weekSlotRows" :key="'period-' + slot.period">
-          <div class="period" :style="{ gridColumn: 1, gridRow: slot.row }">
-            <span class="period-index">{{ slot.period }}</span>
-            <span class="period-time">{{ slot.start }}</span>
-          </div>
           <button
             v-for="(_day, di) in DAYS"
             :key="`cell-${slot.period}-${di}`"
@@ -1627,11 +1799,18 @@ onBeforeUnmount(() => {
                 </div>
               </template>
 
+              <!-- 时间列按大节显示（两小节合并），下方仍保留每个小节的空白格 -->
+              <div
+                v-for="block in dayPeriodBlocks"
+                :key="'day-period-block-' + block.key"
+                class="day-time day-period-block"
+                :style="{ gridColumn: 1, gridRow: `${block.row} / span ${block.span}` }"
+              >
+                <span class="day-period-index">{{ block.label }}</span>
+                <span class="day-period-time">{{ block.start }}–{{ block.end }}</span>
+              </div>
+
               <template v-for="slot in daySlotRows" :key="'day-period-' + slot.period">
-                <div class="day-time" :style="{ gridColumn: 1, gridRow: slot.row }">
-                  <span class="day-period-index">{{ slot.period }}</span>
-                  <span class="day-period-time">{{ slot.start }}</span>
-                </div>
                 <div class="day-slot" :style="{ gridColumn: 2, gridRow: slot.row }" />
               </template>
 
@@ -1751,6 +1930,10 @@ onBeforeUnmount(() => {
             </select>
           </label>
         </div>
+        <p class="hint">
+          课表上一门课通常占连续两小节（如第 1-2 节 08:00–09:45）；点击空白格新建时会自动选中连续两节，
+          也可手动调整结束节次。
+        </p>
 
         <label class="field">
           <span>上课周次</span>
@@ -2241,6 +2424,14 @@ onBeforeUnmount(() => {
               >
                 GitHub 仓库
               </a>
+              <button
+                type="button"
+                class="btn small"
+                :disabled="updateChecking"
+                @click="checkUpdatesManually"
+              >
+                {{ updateChecking ? '检查中…' : '检查更新' }}
+              </button>
               <a
                 v-if="authorEmail"
                 class="btn small"
@@ -2249,6 +2440,12 @@ onBeforeUnmount(() => {
                 联系作者
               </a>
             </div>
+            <p
+              v-if="updateStatusText"
+              :class="updateStatusFailed ? 'error update-status' : 'hint update-status'"
+            >
+              {{ updateStatusText }}
+            </p>
             <p class="hint about-copy">© 2026 ClassUp · 仅供学习交流</p>
           </div>
         </section>
@@ -2330,6 +2527,55 @@ onBeforeUnmount(() => {
           需要允许通知权限；安卓手机如果未开启“闹钟和提醒”权限，提醒可能延迟几分钟。真正的“灵动岛”效果依赖手机厂商支持，普通通知无法保证在所有机型上显示为灵动岛。
         </p>
       </form>
+    </div>
+
+    <!-- 发现新版本 -->
+    <div v-if="showUpdate && updateRelease" class="overlay" @click.self="closeUpdateModal">
+      <div class="editor update-editor" role="dialog" aria-modal="true" aria-label="发现新版本">
+        <h2>发现新版本</h2>
+        <div class="update-head">
+          <span class="update-version">v{{ updateRelease.version }}</span>
+          <strong>{{ updateRelease.name }}</strong>
+        </div>
+        <p class="hint">
+          当前版本 v{{ appVersion }}。升级不会覆盖你的课表、提醒和外观设置。
+        </p>
+        <div v-if="updateRelease.body" class="update-notes">{{ updateRelease.body }}</div>
+        <p v-else class="hint">本次发布没有填写更新说明，可以前往 GitHub Releases 查看。</p>
+        <p class="hint">
+          点击「下载 APK」会在浏览器打开下载；安装时如系统提示，请允许安装来自此来源的应用。
+          下载完成后按系统提示覆盖安装即可。
+        </p>
+        <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
+        <div class="buttons update-buttons">
+          <span class="spacer" />
+          <button type="button" class="btn" @click="closeUpdateModal">稍后再说</button>
+          <button
+            v-if="updateRelease.apkUrl"
+            type="button"
+            class="btn"
+            @click="openReleasePage"
+          >
+            查看发布页
+          </button>
+          <button
+            v-if="updateRelease.apkUrl"
+            type="button"
+            class="btn primary"
+            @click="downloadUpdate"
+          >
+            下载 APK
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn primary"
+            @click="openReleasePage"
+          >
+            前往 GitHub Releases
+          </button>
+        </div>
+      </div>
     </div>
 
     <div v-if="toast" class="toast" role="status">{{ toast }}</div>
@@ -2645,7 +2891,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   margin: 0 8px;
   display: grid;
-  grid-template-columns: 34px repeat(7, minmax(0, 1fr));
+  grid-template-columns: 46px repeat(7, minmax(0, 1fr));
   grid-template-rows: minmax(28px, auto) repeat(10, minmax(42px, 1fr));
   gap: 2px;
   overflow-y: auto;
@@ -2720,6 +2966,12 @@ onBeforeUnmount(() => {
 .period-time {
   font-size: 8px;
   color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.period-block {
+  gap: 2px;
 }
 
 .cell {
@@ -2873,7 +3125,7 @@ onBeforeUnmount(() => {
 
 .day-schedule-inner {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
+  grid-template-columns: 58px minmax(0, 1fr);
   grid-template-rows: repeat(10, minmax(44px, 1fr));
   gap: 2px;
   min-height: 100%;
@@ -2896,6 +3148,12 @@ onBeforeUnmount(() => {
 .day-period-time {
   font-size: 10px;
   color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.day-period-block {
+  gap: 2px;
 }
 
 .day-slot {
@@ -3453,6 +3711,49 @@ onBeforeUnmount(() => {
   opacity: 0.82;
 }
 
+.update-status {
+  word-break: break-word;
+}
+
+.update-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-version {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-head strong {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.update-notes {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f7f8fa;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.update-buttons {
+  flex-wrap: wrap;
+}
+
 .setting-row {
   display: flex;
   align-items: center;
@@ -3610,6 +3911,11 @@ onBeforeUnmount(() => {
 .has-wallpaper .about-card {
   background: rgba(255, 255, 255, 0.4);
   border-color: rgba(255, 255, 255, 0.55);
+}
+
+.has-wallpaper .update-notes {
+  background: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.5);
 }
 
 .has-wallpaper .today-panel {
@@ -3773,6 +4079,11 @@ onBeforeUnmount(() => {
 .liquid-glass .about-card {
   background: rgba(255, 255, 255, 0.26);
   border-color: rgba(255, 255, 255, 0.5);
+}
+
+.liquid-glass .update-notes {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.45);
 }
 
 .liquid-glass .today-panel {

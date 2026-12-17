@@ -1,6 +1,6 @@
 # ClassUp
 
-一个轻量的 Android 课程表应用：从西安邮电大学教务系统导入本学期课表，按周查看和编辑，支持设置开学第一周周一来显示日期和当前周，提供今日课程时长进度与课程状态、课表分享码（同学之间无需重复登录）、4×2 桌面小组件、上午/下午/晚间分组、竖版每日课程时间轴、自定义壁纸与主题色、液态玻璃外观，以及本地时间提醒。
+一个轻量的 Android 课程表应用：从西安邮电大学教务系统导入本学期课表，按周查看和编辑，支持设置开学第一周周一来显示日期和当前周，提供今日课程时长进度与课程状态、课表分享码（同学之间无需重复登录）、4×2 桌面小组件、上午/下午/晚间分组、竖版每日课程时间轴、自定义壁纸与主题色、液态玻璃外观、本地时间提醒，以及基于 GitHub Releases 的检测更新。
 
 > 本项目与西安邮电大学官方无关。教务导入仅用于个人学习用途。
 
@@ -15,6 +15,7 @@
 - **周课表**
   - 可设置「开学第一周周一」：表头显示日期，周次面板标出当前周，并可一键「回到本周」
   - 每次重新打开 App 或从后台回到前台，会自动进入当前教学周；未设置校历或不在教学周内时保留上次查看的周次
+  - 课表保留 8 个小节行 + 晚间 2 个小节行；每门课占连续两个小节，主页/每日课程左侧时间列按大节显示（如 1-2 节 08:00–09:45、3-4 节 10:15–12:00、9-10 节 18:25–20:10），新建课程默认选中所属的连续两节
   - 第 1–30 周，左右滑动课表可切换周次
   - 点击今日进度面板底部的「第 N 周」打开周次跳转与校历设置面板
   - 支持单双周、非连续周次，例如 `1-18`、`1-17单`、`2-18双`、`1-8,10-16`
@@ -70,6 +71,11 @@
   - 液态玻璃：可在「外观」中开关磨砂玻璃效果；关闭时也保留壁纸和半透明面板
   - 主题色盘：预设色 + 自定义颜色
   - 关于：在「外观」底部展示应用版本、作者、邮箱和 GitHub 仓库
+- **检测更新**
+  - 「外观 → 关于」提供「检查更新」按钮，读取 GitHub 最新正式 Release 并与当前版本比较
+  - 启动 App 和回到前台时自动检查，每 24 小时最多请求一次；无更新或失败时静默
+  - 发现新版本时弹出更新说明，可打开 APK 资产下载或 GitHub Release 页面；「稍后再说」会记住该版本，不重复自动弹窗
+  - 只读取公开 Release 信息（`tag_name`、说明、`.apk` 资产），不上传任何用户数据，也不会静默安装 APK
 - **动效与手势反馈**
   - 周课表左右滑动切周次，带动画过渡并跟随手指位移
   - 每日课程左右滑动切换周几，支持循环，切换时带横向滑入动画
@@ -98,11 +104,12 @@
 | 时间提醒 | 底部「时间提醒」 |
 | 壁纸、壁纸显示设置、液态玻璃与主题色 | 底部「外观」 |
 | 查看作者信息 | 底部「外观」→ 最下方「关于」 |
+| 检查更新 | 底部「外观」→ 最下方「关于」→「检查更新」 |
 | 添加桌面小组件 | 顶部「今日进度」面板 →「＋ 添加桌面小组件」；或长按桌面 → Widgets / 小组件 → 搜索「ClassUp」→ 添加「ClassUp 今日课程」 |
 
 设置开学日期时，如果选择的不是周一，会自动调整到该日期所在周的周一。未设置开学日期时，不显示具体日期，也不标记当前周。
 
-浏览器 `npm run dev` 预览时，教务导入、系统分享和桌面小组件会提示需要在 Android App 内使用；课表分享码仍可在浏览器中手动复制、解析和导入，课程时长进度、分组、状态样式和自动回到当前周也可以直接验证。
+浏览器 `npm run dev` 预览时，教务导入、系统分享和桌面小组件会提示需要在 Android App 内使用；课表分享码仍可在浏览器中手动复制、解析和导入，课程时长进度、分组、状态样式、自动回到当前周和检测更新也可以直接验证（检测更新在预览中同样请求 GitHub API，下载链接用浏览器新标签打开）。
 
 ## 技术栈
 
@@ -114,7 +121,10 @@
   - [ScheduleWidgetPlugin.java](android/app/src/main/java/com/classup/app/ScheduleWidgetPlugin.java)（小组件数据写入与刷新）
   - [ScheduleWidgetProvider.java](android/app/src/main/java/com/classup/app/ScheduleWidgetProvider.java)（AppWidgetProvider / RemoteViews）
   - [ShareTimetablePlugin.java](android/app/src/main/java/com/classup/app/ShareTimetablePlugin.java)（调用系统分享面板发送课表分享码）
+  - [OpenExternalPlugin.java](android/app/src/main/java/com/classup/app/OpenExternalPlugin.java)（用系统浏览器打开 Release / APK 下载地址）
 - 无 UI 库、无路由、无状态库，保持最小依赖
+
+原生 Java 插件的线程模型、安全边界、优化取舍与可改进项见 [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md)。
 
 ## 本地运行	
 
@@ -165,16 +175,18 @@ android/app/build/outputs/apk/debug/app-debug.apk
 
 ### 构建签名发布包
 
-当前版本：`1.1.0`（`versionCode 2`）。正式发布前请确认 `capacitor.config.ts` 中的 `appId`、`appName` 和 `android/app/build.gradle` 中的 `applicationId` 已最终确定，发布后不要再改 `applicationId`。
+当前版本：`1.1.1`（`versionCode 3`）。正式发布前请确认 `capacitor.config.ts` 中的 `appId`、`appName` 和 `android/app/build.gradle` 中的 `applicationId` 已最终确定，发布后不要再改 `applicationId`。
 
-1.1 版本的完整发布清单、签名命令、升级验证、GitHub Release 步骤和发布说明草稿见 [docs/RELEASE-1.1.md](docs/RELEASE-1.1.md)。上一公开版本为 `1.0.0`（`versionCode 1`），当前 `1.1.0`（`versionCode 2`）可直接作为升级版本；如果此前已经对外分发过 1.1.0 签名包，请先提升版本号再发布。
+1.1.1 小版本更新的完整发布清单、签名命令、升级验证、GitHub Release 步骤和发布说明草稿见 [docs/RELEASE-1.1.1.md](docs/RELEASE-1.1.1.md)。历史 `1.1.0` 发布指南见 [docs/RELEASE-1.1.md](docs/RELEASE-1.1.md)。上一公开版本为 `1.1.0`（`versionCode 2`，Release 已有 `ClassUp-v1.1.0.apk`），当前 `1.1.1`（`versionCode 3`）可直接作为升级版本。
+
+> 检测更新会读取 GitHub 最新 Release 的 `tag_name`，并在**最新 Release 的资产中寻找 `.apk` 文件**。发布新版本时请把签名 APK 作为 Release 资产上传，并在 Release 正文填写更新说明，否则更新弹窗只能跳转 Release 页面。
 
 1. 创建并妥善保存 release keystore（不要提交到 Git，也不要放进项目目录）。
-2. 在 Android Studio 中执行 `Build → Generate Signed App Bundle or APK → APK → release`，选择自己的 keystore；生成后把文件改名为 `ClassUp-v1.1.0.apk`。
+2. 在 Android Studio 中执行 `Build → Generate Signed App Bundle or APK → APK → release`，选择自己的 keystore；生成后把文件改名为 `ClassUp-v1.1.1.apk`。
 3. 或使用自己的 keystore 通过 `apksigner` 签名；签名后可用以下命令验证：
 
    ```powershell
-   apksigner verify --verbose --print-certs ClassUp-v1.1.0.apk
+   apksigner verify --verbose --print-certs ClassUp-v1.1.1.apk
    ```
 
 4. 把签名包上传到 GitHub Releases 或其他分发渠道，**不要把 APK/AAB 提交到 Git**。
@@ -191,6 +203,8 @@ src/
   widget.ts     ScheduleWidget 插件注册与前端同步封装
   share-code.ts 分享码生成/解析、字段校验（纯函数）
   share.ts      分享码导出 + ShareTimetable 插件封装
+  update-core.ts 检测更新：版本比较、Release 解析、GitHub API 请求与缓存（纯函数）
+  update.ts     检测更新入口 + OpenExternal 插件封装
   colors.ts     色盘与颜色工具
   semester.ts   开学第一周周一、当前周与日期计算
   storage.ts    localStorage：课程、设置、壁纸
@@ -207,6 +221,7 @@ android/        Capacitor Android 工程
   app/src/main/java/com/classup/app/ScheduleWidgetPlugin.java  小组件数据写入插件
   app/src/main/java/com/classup/app/ScheduleWidgetProvider.java  AppWidgetProvider
   app/src/main/java/com/classup/app/ShareTimetablePlugin.java  系统分享面板插件
+  app/src/main/java/com/classup/app/OpenExternalPlugin.java  系统浏览器打开链接插件
   app/src/main/res/layout/widget_schedule.xml  4×2 小组件布局（LinearLayout/TextView/ProgressBar）
   app/src/main/res/xml/schedule_widget_info.xml  AppWidget 元数据
   app/src/main/res/drawable/widget_background.xml  圆角白卡片背景
@@ -214,6 +229,8 @@ android/        Capacitor Android 工程
   app/src/main/res/drawable/widget_group_bg.xml    上午/下午/晚间标签背景
 scripts/gen-icons.mjs  从 logo 生成 Android 图标
 docs/RELEASE-1.1.md   1.1 版本发布指南、签名与验收清单
+docs/RELEASE-1.1.1.md 1.1.1 小版本（检测更新）发布指南
+docs/JAVA-AUDIT.md    原生 Java 代码审计说明与设计取舍
 capacitor.config.ts    Capacitor 配置
 vite.config.ts         Vite 配置
 ```
@@ -283,7 +300,8 @@ vite.config.ts         Vite 配置
 
 **分组与状态规则**
 
-- 默认节次：上午第 1–4 节（08:00–11:40）、下午第 5–8 节（14:00–17:40）、晚间第 9–10 节（19:00–20:40）。如需调整，修改 `src/sample.ts` 的 `PERIODS` 和 `PERIOD_ENDS`，分组会自动按“12:00 前结束 / 12:00 后开始 / 18:00 后开始”重新计算。
+- 默认节次（按学校实际作息）：第 1 节 08:00–08:50、第 2 节 08:55–09:45、第 3 节 10:15–11:05、第 4 节 11:10–12:00、第 5 节 14:30–15:20、第 6 节 15:25–16:15、第 7 节 16:35–17:25、第 8 节 17:30–18:20；晚间第 9 节 18:25–19:15、第 10 节 19:20–20:10。修改 `src/sample.ts` 的 `PERIODS` 和 `PERIOD_ENDS` 即可；分组会自动按“12:00 前结束 / 12:00 后开始 / 18:00 后开始”重新计算。
+- 课表上「一节课」= 连续两小节，即上午 2 大节、下午 2 大节、晚间 1 大节：第 1 大节（1-2 节）08:00–09:45、第 2 大节（3-4 节）10:15–12:00、第 3 大节（5-6 节）14:30–16:15、第 4 大节（7-8 节）16:35–18:20、晚间第 5 大节（9-10 节）18:25–20:10。网格保留 8 个小节行 + 晚间 2 行，课程块跨连续两行；**主页和每日课程左侧的时间列按这 5 个大节显示时间范围**，与小组件/今日进度面板一致；课程时长进度、状态、下一节课和小组件都按合并后的起止时间计算。
 - 课程状态按实际日期判断：今天之前（包括更早的星期和更早的周）全部为「已结束」并置灰；未来周的课程保持正常。未设置开学日期时，按星期和当前时间兜底判断。
 - 今日课程时长进度 = 已上课程分钟数 / 今日课程总分钟数；课间和没有课的时间不计入，进行中的课程只计入已经过去的分钟；小组件始终使用实际当前周，未设置校历时退回当前查看的周。
 - 小组件只显示未结束课程，已结束课程只计入 `已上/总` 数字；摘要中的课程顺序为按时间排序的前两门。
@@ -298,6 +316,7 @@ vite.config.ts         Vite 配置
 - 小组件摘要（课程名、教室、时间、进度）只写入 App 私有 `SharedPreferences`，桌面小组件不联网
 - 课表分享码只包含课表信息和开学第一周周一，不包含学号、密码、提醒、壁纸或主题设置；分享通过系统分享面板或用户手动复制完成，不经过服务器
 - 分享码是 Base64URL 编码而非加密，拿到分享码的人可以导入；请只分享给信任的人
+- 检测更新只请求公开的 GitHub Releases API（`api.github.com`）和 GitHub 下载页，不携带学号、密码、课表或设备标识；检查时间、忽略的版本号只保存在本机 `localStorage`；下载 APK 由系统浏览器完成
 - 应用不包含统计、广告或第三方数据上报
 
 ## 已知限制
@@ -312,7 +331,10 @@ vite.config.ts         Vite 配置
 - 课表分享码在聊天软件中可能被截断或改写；如果解析失败，请重新复制完整分享内容。分享内容没有加密，长度也会随课程数量增加
 - 教务导入和分享码导入都必须确认「开学第一周周一」；没有开课日历时无法计算准确日期
 - 「重新进入 App 自动回到当前周」需要已设置「开学第一周周一」且当前处于教学周内；未设置校历、学期未开始或已结束时保留上次查看的周次
-- 默认节次结束时间按每节 45 分钟处理；如学校作息不同，请调整 `src/sample.ts`
+- 检测更新依赖 GitHub 可访问性与 GitHub API 未认证频率限制（约 60 次/小时/IP）；启动自动检查每 24 小时最多一次，手动检查不受此限制；失败不会影响 App 使用
+- 检测更新读取 GitHub 最新正式 Release（非 draft、非 prerelease）的 `tag_name` 与 `.apk` 资产：发布新版本时必须递增版本号/Tag，并把签名 APK 上传为 Release 资产，同时填写 Release 正文作为更新说明；没有 `.apk` 资产时只能跳转 Release 页面
+- 检测更新从 1.1.1 开始提供；1.0.0 / 1.1.0 用户需要手动安装一次 1.1.1 后才能自动发现后续版本。APK 下载和安装由系统浏览器/安装器完成，App 不静默安装
+- 默认节次时间见 `src/sample.ts`：第 1–8 节每节 50 分钟；晚间第 9–10 节合为第 5 大节 18:25–20:10（按 9 节 18:25–19:15、10 节 19:20–20:10 拆分）；如学校作息不同请调整 `PERIODS` 和 `PERIOD_ENDS`
 
 ## 后续计划
 
@@ -322,6 +344,15 @@ vite.config.ts         Vite 配置
 - 小组件后台定时刷新（WorkManager / AlarmManager）
 
 ## 更新记录
+
+### v1.1.1
+
+- 新增检测更新：关于页手动检查、启动/回前台自动检查（24 小时内最多一次）、更新说明弹窗、APK/Release 跳转、稍后提醒与版本忽略
+- 新增 `OpenExternalPlugin`，用系统浏览器打开 GitHub Release 与 APK 下载地址
+- 修正第 1–8 节课时间：08:00–08:50、08:55–09:45、10:15–11:05、11:10–12:00、14:30–15:20、15:25–16:15、16:35–17:25、17:30–18:20；晚间第 5 大节（9–10 节）为 18:25–20:10
+- 明确课表「一节课 = 连续两小节」：课程块跨连续两行、时间按两小节合并；点击空白格新建课程时默认选中所属的连续两节
+- 主页与每日课程左侧时间列改为大节时间块（1-2 节 08:00–09:45、3-4 节 10:15–12:00、5-6 节 14:30–16:15、7-8 节 16:35–18:20、9-10 节 18:25–20:10），与小组件中的时间一致
+- `versionCode` 升级为 3
 
 ### v1.1.0
 
