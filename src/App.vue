@@ -1,0 +1,2514 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { DAYS, PERIODS, SAMPLE_COURSES } from './sample';
+import type { Course, Reminder, ReminderRepeat } from './types';
+import {
+  loadCourses,
+  loadSettings,
+  loadWallpaper,
+  saveCourses,
+  saveSettings,
+  saveWallpaper,
+} from './storage';
+import type { AppSettings } from './storage';
+import {
+  dateForWeekDay,
+  formatMonthDay,
+  formatWeekRange,
+  getSemesterWeekInfo,
+  normalizeToMonday,
+} from './semester';
+import type { SemesterWeekInfo } from './semester';
+import {
+  COURSE_COLORS,
+  DEFAULT_ACCENT,
+  THEME_COLORS,
+  hexToRgba,
+  normalizeHexColor,
+} from './colors';
+import {
+  MAX_WEEK,
+  clampWeek,
+  formatWeeks,
+  isActiveInWeek,
+  parseWeeks,
+  weeksOverlap,
+} from './weeks';
+import { mapJwxtTimetable } from './timetable';
+import type { JwxtKbResponse } from './timetable';
+import {
+  loadReminders,
+  nextTriggerDate,
+  parseReminderDate,
+  saveReminders,
+  toLocalDateTimeInput,
+} from './reminders';
+import {
+  cancelReminderNotification,
+  migrateReminderSchedules,
+  prepareNotificationPermission,
+  scheduleReminder,
+} from './notify';
+import { compressImageFile } from './wallpaper';
+
+interface JwxtImportPlugin {
+  importTimetable(options: { username: string; password: string }): Promise<{
+    data: string;
+    xnm?: string;
+    xqm?: string;
+  }>;
+}
+
+const JwxtImport = registerPlugin<JwxtImportPlugin>('JwxtImport');
+
+type Page = 'week' | 'day';
+type MotionDirection = 'next' | 'prev';
+
+function errorText(err: unknown): string {
+  if (err && typeof err === 'object' && 'message' in err) {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === 'string' && message) return message;
+  }
+  return typeof err === 'string' ? err : '';
+}
+
+function createId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return crypto.randomUUID();
+  }
+  return `c-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getTodayWeekday(): number {
+  const day = new Date().getDay();
+  return day === 0 ? 7 : day;
+}
+
+// ---------- 基础状态 ----------
+
+const settings = ref<AppSettings>(loadSettings());
+const viewWeek = computed(() => clampWeek(settings.value.viewWeek ?? 1));
+const accent = computed(
+  () => normalizeHexColor(settings.value.accent) ?? DEFAULT_ACCENT,
+);
+const themeStyle = computed(() => ({
+  '--brand': accent.value,
+  '--brand-soft': hexToRgba(accent.value, 0.12),
+  '--brand-border': hexToRgba(accent.value, 0.28),
+  '--brand-ring': hexToRgba(accent.value, 0.25),
+}));
+const wallpaper = ref<string | undefined>(loadWallpaper());
+const courses = ref<Course[]>(loadCourses(SAMPLE_COURSES));
+
+watch(
+  courses,
+  (list) => {
+    saveCourses(list);
+  },
+  { deep: true },
+);
+
+const page = ref<Page>('week');
+const selectedDay = ref(getTodayWeekday());
+const todayNumber = ref(getTodayWeekday());
+const weekMotion = ref<MotionDirection | ''>('');
+const pageMotion = ref<MotionDirection | ''>('');
+let weekMotionTimer: number | undefined;
+let pageMotionTimer: number | undefined;
+const gridEl = ref<HTMLElement | null>(null);
+const pageViewportEl = ref<HTMLElement | null>(null);
+
+function playWeekMotion(direction: MotionDirection) {
+  weekMotion.value = direction;
+  if (weekMotionTimer) window.clearTimeout(weekMotionTimer);
+  weekMotionTimer = window.setTimeout(() => {
+    weekMotion.value = '';
+  }, 280);
+}
+
+function playPageMotion(direction: MotionDirection) {
+  pageMotion.value = direction;
+  if (pageMotionTimer) window.clearTimeout(pageMotionTimer);
+  pageMotionTimer = window.setTimeout(() => {
+    pageMotion.value = '';
+  }, 280);
+}
+
+const visibleCourses = computed(() =>
+  courses.value.filter((course) => isActiveInWeek(course.weeks, viewWeek.value)),
+);
+const dailyCourses = computed(() =>
+  visibleCourses.value
+    .filter((course) => course.day === selectedDay.value)
+    .sort((a, b) => a.start - b.start || a.name.localeCompare(b.name)),
+);
+
+// ---------- 校历：开学第一周周一 ----------
+
+const semesterStart = computed(() => settings.value.semesterStart);
+const todayDate = ref(new Date());
+const semesterInfo = computed<SemesterWeekInfo | null>(() => {
+  const start = semesterStart.value;
+  return start ? getSemesterWeekInfo(start, todayDate.value) : null;
+});
+const currentWeek = computed(() =>
+  semesterInfo.value?.state === 'active' ? semesterInfo.value.week : null,
+);
+const semesterStatusText = computed(() => {
+  const info = semesterInfo.value;
+  if (!info) return '';
+  if (info.state === 'before') return `距开学还有 ${info.daysUntilStart} 天`;
+  if (info.state === 'after') return `已超过第 ${MAX_WEEK} 周`;
+  return `当前第 ${info.week} 周`;
+});
+const viewingCurrentWeek = computed(
+  () =>
+    !semesterStart.value ||
+    (currentWeek.value !== null && currentWeek.value === viewWeek.value),
+);
+const weekDateLabels = computed(() =>
+  DAYS.map((_, index) => {
+    const start = semesterStart.value;
+    if (!start) return '';
+    const date = dateForWeekDay(start, viewWeek.value, index + 1);
+    return date ? formatMonthDay(date) : '';
+  }),
+);
+const weekRangeText = computed(() => {
+  const start = semesterStart.value;
+  return start ? formatWeekRange(start, viewWeek.value) : '';
+});
+
+function dayChipLabel(index: number): string {
+  const dateLabel = weekDateLabels.value[index];
+  const isToday = viewingCurrentWeek.value && todayNumber.value === index + 1;
+  return `${DAYS[index]}${dateLabel ? ` ${dateLabel}` : ''}${isToday ? '（今天）' : ''}`;
+}
+
+function persistSettings(
+  patch: Partial<AppSettings>,
+  failureMessage = '保存设置失败',
+): boolean {
+  const next = { ...settings.value, ...patch };
+  if (!saveSettings(next)) {
+    showToast(failureMessage);
+    return false;
+  }
+  settings.value = next;
+  return true;
+}
+
+function setViewWeek(week: number) {
+  const next = clampWeek(week);
+  if (next === viewWeek.value) return;
+  persistSettings({ viewWeek: next });
+}
+
+function changeWeek(delta: number) {
+  const next = clampWeek(viewWeek.value + delta);
+  if (next === viewWeek.value) return;
+  playWeekMotion(next > viewWeek.value ? 'next' : 'prev');
+  setViewWeek(next);
+}
+
+function switchPage(next: Page, direction?: MotionDirection) {
+  if (page.value === next) return;
+  playPageMotion(direction ?? (next === 'day' ? 'next' : 'prev'));
+  page.value = next;
+  if (next === 'day') todayNumber.value = getTodayWeekday();
+}
+
+const showWeekJump = ref(false);
+const semesterNotice = ref('');
+
+function openWeekJump() {
+  todayDate.value = new Date();
+  todayNumber.value = getTodayWeekday();
+  semesterNotice.value = '';
+  showWeekJump.value = true;
+}
+
+function closeWeekJump() {
+  showWeekJump.value = false;
+  semesterNotice.value = '';
+}
+
+function jumpToWeek(week: number) {
+  const next = clampWeek(week);
+  if (next !== viewWeek.value) {
+    playWeekMotion(next > viewWeek.value ? 'next' : 'prev');
+    setViewWeek(next);
+  }
+  closeWeekJump();
+}
+
+function onSemesterStartChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const raw = input.value;
+  const previous = settings.value.semesterStart ?? '';
+  semesterNotice.value = '';
+  if (!raw) {
+    clearSemesterStart();
+    return;
+  }
+
+  const normalized = normalizeToMonday(raw);
+  if (!normalized) {
+    input.value = previous;
+    semesterNotice.value = '请选择有效日期';
+    return;
+  }
+  input.value = normalized;
+
+  if (normalized === previous) {
+    if (normalized !== raw) {
+      semesterNotice.value = `已自动调整到该周周一：${normalized}`;
+    }
+    return;
+  }
+  if (!persistSettings({ semesterStart: normalized }, '保存开学日期失败')) {
+    input.value = previous;
+    semesterNotice.value = '保存开学日期失败，可能是本地存储空间不足';
+    return;
+  }
+  if (normalized !== raw) {
+    semesterNotice.value = `已自动调整到该周周一：${normalized}`;
+  }
+}
+
+function clearSemesterStart() {
+  if (!settings.value.semesterStart) {
+    semesterNotice.value = '';
+    return;
+  }
+  if (!persistSettings({ semesterStart: undefined }, '清除开学日期失败')) {
+    semesterNotice.value = '清除开学日期失败，请稍后再试';
+    return;
+  }
+  semesterNotice.value = '';
+}
+
+function jumpToCurrentWeek() {
+  if (currentWeek.value) jumpToWeek(currentWeek.value);
+}
+
+// ---------- 手势：滑周次 / 滑页 ----------
+
+const suppressClick = ref(false);
+let suppressClickTimer: number | undefined;
+
+function suppressNextClick() {
+  suppressClick.value = true;
+  if (suppressClickTimer) window.clearTimeout(suppressClickTimer);
+  suppressClickTimer = window.setTimeout(() => {
+    suppressClick.value = false;
+  }, 450);
+}
+
+function onCaptureClick(event: MouseEvent) {
+  if (!suppressClick.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+interface SwipeOptions {
+  onSwipe: (dx: number) => void;
+  dragElement?: HTMLElement | null;
+  dragFactor?: (dx: number) => number;
+}
+
+function attachHorizontalSwipe(event: PointerEvent, options: SwipeOptions) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const pointerId = event.pointerId;
+  const dragElement = options.dragElement ?? null;
+  let dragging = false;
+
+  function stopDragging() {
+    if (dragElement) {
+      dragElement.classList.remove('swiping');
+      dragElement.style.transform = '';
+    }
+    dragging = false;
+  }
+
+  function cleanup() {
+    window.removeEventListener('pointermove', handleMove);
+    window.removeEventListener('pointerup', handleUp);
+    window.removeEventListener('pointercancel', handleCancel);
+  }
+
+  function handleMove(moveEvent: PointerEvent) {
+    if (moveEvent.pointerId !== pointerId) return;
+    const dx = moveEvent.clientX - startX;
+    const dy = moveEvent.clientY - startY;
+    if (!dragging) {
+      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+      dragging = true;
+      dragElement?.classList.add('swiping');
+    }
+    if (!dragElement) return;
+    const factor = options.dragFactor ? options.dragFactor(dx) : 0.32;
+    dragElement.style.transform = `translate3d(${dx * factor}px, 0, 0)`;
+  }
+
+  function handleUp(upEvent: PointerEvent) {
+    if (upEvent.pointerId !== pointerId) return;
+    cleanup();
+    const dx = upEvent.clientX - startX;
+    const dy = upEvent.clientY - startY;
+    stopDragging();
+    if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      suppressNextClick();
+      options.onSwipe(dx);
+    }
+  }
+
+  function handleCancel(cancelEvent: PointerEvent) {
+    if (cancelEvent.pointerId !== pointerId) return;
+    cleanup();
+    stopDragging();
+  }
+
+  window.addEventListener('pointermove', handleMove);
+  window.addEventListener('pointerup', handleUp);
+  window.addEventListener('pointercancel', handleCancel);
+}
+
+function pageDragFactor(dx: number): number {
+  if (page.value === 'week' && dx > 0) return 0.1;
+  if (page.value === 'day' && dx < 0) return 0.1;
+  return 0.32;
+}
+
+function weekDragFactor(dx: number): number {
+  if (viewWeek.value <= 1 && dx > 0) return 0.1;
+  if (viewWeek.value >= MAX_WEEK && dx < 0) return 0.1;
+  return 0.32;
+}
+
+function onPagePointerDown(event: PointerEvent) {
+  attachHorizontalSwipe(event, {
+    onSwipe: (dx) => {
+      if (dx < 0 && page.value === 'week') switchPage('day', 'next');
+      else if (dx > 0 && page.value === 'day') switchPage('week', 'prev');
+    },
+    dragElement: pageViewportEl.value,
+    dragFactor: pageDragFactor,
+  });
+}
+
+function onGridPointerDown(event: PointerEvent) {
+  attachHorizontalSwipe(event, {
+    onSwipe: (dx) => {
+      changeWeek(dx < 0 ? 1 : -1);
+    },
+    dragElement: gridEl.value,
+    dragFactor: weekDragFactor,
+  });
+}
+
+function onRipplePointerDown(event: PointerEvent) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const button = (event.target as Element | null)?.closest?.('button');
+  if (!button || (button as HTMLButtonElement).disabled) return;
+
+  const rect = button.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const size = Math.max(rect.width, rect.height) * 1.8;
+  const ripple = document.createElement('span');
+  ripple.className = 'ripple';
+  ripple.style.width = `${size}px`;
+  ripple.style.height = `${size}px`;
+  ripple.style.left = `${event.clientX - rect.left - size / 2}px`;
+  ripple.style.top = `${event.clientY - rect.top - size / 2}px`;
+  ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+  window.setTimeout(() => ripple.remove(), 800);
+  button.appendChild(ripple);
+}
+
+// ---------- 课程编辑 ----------
+
+interface CourseForm {
+  name: string;
+  teacher: string;
+  room: string;
+  color: string;
+  day: number;
+  start: number;
+  end: number;
+  weeksText: string;
+}
+
+function emptyForm(day = 1, start = 1): CourseForm {
+  return {
+    name: '',
+    teacher: '',
+    room: '',
+    color: COURSE_COLORS[(day + start) % COURSE_COLORS.length],
+    day,
+    start,
+    end: start,
+    weeksText: '',
+  };
+}
+
+const showEditor = ref(false);
+const editingId = ref<string | null>(null);
+const formError = ref('');
+const form = ref<CourseForm>(emptyForm());
+
+function openNew(day: number, start: number) {
+  editingId.value = null;
+  form.value = emptyForm(day, start);
+  formError.value = '';
+  showEditor.value = true;
+}
+
+function openEdit(course: Course) {
+  editingId.value = course.id;
+  form.value = {
+    name: course.name,
+    teacher: course.teacher ?? '',
+    room: course.room ?? '',
+    color: course.color,
+    day: course.day,
+    start: course.start,
+    end: course.end,
+    weeksText: formatWeeks(course.weeks),
+  };
+  formError.value = '';
+  showEditor.value = true;
+}
+
+function closeEditor() {
+  showEditor.value = false;
+  editingId.value = null;
+  formError.value = '';
+  form.value = emptyForm();
+}
+
+function saveEditor() {
+  const f = form.value;
+  const name = f.name.trim();
+  if (!name) {
+    formError.value = '请填写课程名';
+    return;
+  }
+  if (f.end < f.start) {
+    formError.value = '结束节次不能早于开始节次';
+    return;
+  }
+  let weeks: number[] | undefined;
+  try {
+    weeks = parseWeeks(f.weeksText);
+  } catch (err) {
+    formError.value = errorText(err) || '周次格式不正确';
+    return;
+  }
+  const conflict = courses.value.some(
+    (c) =>
+      c.id !== editingId.value &&
+      c.day === f.day &&
+      c.start <= f.end &&
+      c.end >= f.start &&
+      weeksOverlap(c.weeks, weeks),
+  );
+  if (conflict) {
+    formError.value = '这个时间段已经有课了（周次有重叠）';
+    return;
+  }
+  const payload = {
+    name,
+    teacher: f.teacher.trim() || undefined,
+    room: f.room.trim() || undefined,
+    color: f.color,
+    day: f.day,
+    start: f.start,
+    end: f.end,
+    weeks,
+  };
+  if (editingId.value) {
+    const id = editingId.value;
+    courses.value = courses.value.map((c) => (c.id === id ? { ...c, ...payload } : c));
+  } else {
+    courses.value = [...courses.value, { id: createId(), ...payload }];
+  }
+  closeEditor();
+}
+
+function deleteEditing() {
+  if (!editingId.value) return;
+  if (!window.confirm('确定删除这门课程吗？')) return;
+  courses.value = courses.value.filter((c) => c.id !== editingId.value);
+  closeEditor();
+}
+
+// ---------- 导入教务课表 ----------
+
+const showImport = ref(false);
+const importLoading = ref(false);
+const importError = ref('');
+const importForm = ref({ username: '', password: '' });
+
+function openImport() {
+  importForm.value = { username: '', password: '' };
+  importError.value = '';
+  showImport.value = true;
+}
+
+function closeImport() {
+  if (importLoading.value) return;
+  showImport.value = false;
+  importForm.value.password = '';
+  importError.value = '';
+}
+
+async function submitImport() {
+  importError.value = '';
+  const username = importForm.value.username.trim();
+  const password = importForm.value.password;
+  if (!username || !password) {
+    importError.value = '请填写学号和密码';
+    return;
+  }
+  if (!Capacitor.isNativePlatform()) {
+    importError.value = '导入课表需要在安卓 App 内使用';
+    return;
+  }
+  importLoading.value = true;
+  try {
+    const result = await JwxtImport.importTimetable({ username, password });
+    let data: JwxtKbResponse;
+    try {
+      data = JSON.parse(result.data) as JwxtKbResponse;
+    } catch {
+      throw new Error('课表数据格式异常');
+    }
+    const summary = mapJwxtTimetable(data);
+    if (!summary.courses.length) {
+      throw new Error('没有可以导入的课程');
+    }
+    if (courses.value.length) {
+      const ok = window.confirm(
+        `导入 ${summary.courses.length} 门课程将覆盖当前课表的 ${courses.value.length} 门课程，继续吗？`,
+      );
+      if (!ok) return;
+    }
+    courses.value = summary.courses;
+    importForm.value.password = '';
+    showImport.value = false;
+
+    const parts = [`已导入 ${summary.courses.length} 门课程`];
+    if (summary.skipped) parts.push(`跳过 ${summary.skipped} 条异常记录`);
+    if (summary.unknownWeeks) parts.push(`${summary.unknownWeeks} 条周次未识别，已按每周显示`);
+    if (summary.practical) parts.push(`另有 ${summary.practical} 门实践课无固定时间，未导入`);
+    showToast(parts.join('；'));
+  } catch (err) {
+    importError.value = errorText(err) || '导入失败，请稍后重试';
+  } finally {
+    importLoading.value = false;
+  }
+}
+
+// ---------- 时间提醒 ----------
+
+function defaultReminderDatetime(): string {
+  const date = new Date(Date.now() + 60 * 60 * 1000);
+  date.setSeconds(0, 0);
+  return toLocalDateTimeInput(date);
+}
+
+const showReminders = ref(false);
+const reminders = ref<Reminder[]>(loadReminders());
+
+watch(
+  reminders,
+  (list) => {
+    saveReminders(list);
+  },
+  { deep: true },
+);
+
+const reminderLoading = ref(false);
+const reminderError = ref('');
+const reminderNotice = ref('');
+const reminderForm = ref<{ title: string; datetime: string; repeat: ReminderRepeat }>({
+  title: '',
+  datetime: defaultReminderDatetime(),
+  repeat: 'none',
+});
+
+let timeZoneName = '';
+try {
+  timeZoneName = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+} catch {
+  timeZoneName = '';
+}
+
+const sortedReminders = computed(() =>
+  [...reminders.value].sort(
+    (a, b) => nextTriggerDate(a).getTime() - nextTriggerDate(b).getTime(),
+  ),
+);
+
+function openReminders() {
+  reminderError.value = '';
+  reminderNotice.value = '';
+  showReminders.value = true;
+  void migrateReminderSchedules(reminders.value);
+}
+
+function closeReminders() {
+  showReminders.value = false;
+}
+
+function newNotificationId(): number {
+  let id = 0;
+  do {
+    id = Math.floor(Math.random() * 2_000_000_000) + 1;
+  } while (reminders.value.some((r) => r.notificationId === id));
+  return id;
+}
+
+function hasExpired(reminder: Reminder): boolean {
+  if (reminder.repeat !== 'none') return false;
+  const date = parseReminderDate(reminder.datetime);
+  return date !== null && date.getTime() <= Date.now();
+}
+
+function reminderTimeText(reminder: Reminder): string {
+  const date = parseReminderDate(reminder.datetime);
+  if (!date) return reminder.datetime;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (reminder.repeat === 'daily') return `每天 ${time}`;
+  if (reminder.repeat === 'weekly') {
+    const weekdayNames = ['日', '一', '二', '三', '四', '五', '六'];
+    return `每周${weekdayNames[date.getDay()]} ${time}`;
+  }
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${time}${hasExpired(reminder) ? '（已过期）' : ''}`;
+}
+
+async function addReminder() {
+  reminderError.value = '';
+  reminderNotice.value = '';
+  const title = reminderForm.value.title.trim();
+  const datetime = reminderForm.value.datetime;
+  const repeat = reminderForm.value.repeat;
+  if (!title) {
+    reminderError.value = '请填写提醒内容';
+    return;
+  }
+  const date = parseReminderDate(datetime);
+  if (!date) {
+    reminderError.value = '请选择提醒时间';
+    return;
+  }
+  if (repeat === 'none' && date.getTime() <= Date.now()) {
+    reminderError.value = '一次性的提醒时间需要晚于现在';
+    return;
+  }
+  reminderLoading.value = true;
+  try {
+    await prepareNotificationPermission();
+    const reminder: Reminder = {
+      id: createId(),
+      title,
+      datetime,
+      repeat,
+      notificationId: newNotificationId(),
+    };
+    const outcome = await scheduleReminder(reminder);
+    reminders.value = [...reminders.value, reminder];
+    reminderForm.value = {
+      title: '',
+      datetime: defaultReminderDatetime(),
+      repeat: 'none',
+    };
+    reminderNotice.value = outcome.warning
+      ? '已添加提醒，但精确闹钟权限未开启，触发时间可能延迟几分钟'
+      : '已添加提醒';
+    void migrateReminderSchedules(reminders.value);
+  } catch (err) {
+    reminderError.value = errorText(err) || '添加提醒失败';
+  } finally {
+    reminderLoading.value = false;
+  }
+}
+
+async function removeReminder(reminder: Reminder) {
+  reminders.value = reminders.value.filter((r) => r.id !== reminder.id);
+  await cancelReminderNotification(reminder.notificationId);
+}
+
+// ---------- 外观：壁纸与主题色 ----------
+
+const showAppearance = ref(false);
+const appearanceError = ref('');
+const wallpaperLoading = ref(false);
+const wallpaperInput = ref<HTMLInputElement | null>(null);
+
+function openAppearance() {
+  appearanceError.value = '';
+  showAppearance.value = true;
+}
+
+function closeAppearance() {
+  if (wallpaperLoading.value) return;
+  showAppearance.value = false;
+  appearanceError.value = '';
+}
+
+function pickWallpaper() {
+  if (wallpaperLoading.value) return;
+  wallpaperInput.value?.click();
+}
+
+async function onWallpaperChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  appearanceError.value = '';
+  wallpaperLoading.value = true;
+  try {
+    const dataUrl = await compressImageFile(file);
+    if (!saveWallpaper(dataUrl)) {
+      throw new Error('图片太大，保存失败，请换一张更小的图片');
+    }
+    wallpaper.value = dataUrl;
+  } catch (err) {
+    appearanceError.value = errorText(err) || '处理图片失败';
+  } finally {
+    wallpaperLoading.value = false;
+  }
+}
+
+function removeWallpaper() {
+  if (!wallpaper.value) return;
+  if (!saveWallpaper(undefined)) {
+    appearanceError.value = '移除壁纸失败';
+    return;
+  }
+  wallpaper.value = undefined;
+  appearanceError.value = '';
+}
+
+function setAccent(color: string) {
+  const normalized = normalizeHexColor(color);
+  if (!normalized || normalized === accent.value) return;
+  if (persistSettings({ accent: normalized }, '保存主题色失败')) {
+    appearanceError.value = '';
+  } else {
+    appearanceError.value = '保存主题色失败，可能是本地存储空间不足';
+  }
+}
+
+function onAccentInput(event: Event) {
+  setAccent((event.target as HTMLInputElement).value);
+}
+
+function toggleLiquidGlass() {
+  const enabled = !settings.value.liquidGlass;
+  const ok = persistSettings(
+    { liquidGlass: enabled },
+    '保存液态玻璃设置失败',
+  );
+  appearanceError.value = ok ? '' : '保存液态玻璃设置失败，可能是本地存储空间不足';
+}
+
+// ---------- 提示 ----------
+
+const toast = ref('');
+let toastTimer: number | undefined;
+
+function showToast(message: string) {
+  toast.value = message;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.value = '';
+  }, 5200);
+}
+
+onMounted(() => {
+  todayNumber.value = getTodayWeekday();
+  void migrateReminderSchedules(reminders.value);
+});
+</script>
+
+<template>
+  <div
+    class="app"
+    :class="{ 'has-wallpaper': !!wallpaper, 'liquid-glass': !!settings.liquidGlass }"
+    :style="themeStyle"
+    @click.capture="onCaptureClick"
+    @pointerdown="onRipplePointerDown"
+  >
+    <div
+      v-if="wallpaper"
+      class="wallpaper"
+      :style="{ backgroundImage: `url(${wallpaper})` }"
+      aria-hidden="true"
+    />
+
+    <div class="shell">
+      <header class="topbar" @pointerdown="onPagePointerDown">
+        <button
+          type="button"
+          class="week-pill"
+          :title="weekRangeText ? '跳转周次与校历（' + weekRangeText + '）' : '跳转周次与校历'"
+          aria-haspopup="dialog"
+          @click="openWeekJump"
+        >
+          <span class="week-pill-main">第 {{ viewWeek }} 周</span>
+          <span v-if="weekRangeText" class="week-pill-range">{{ weekRangeText }}</span>
+        </button>
+      </header>
+
+      <div
+        ref="pageViewportEl"
+        class="page-viewport"
+        :class="pageMotion ? 'page-slide-' + pageMotion : ''"
+      >
+      <main
+        v-if="page === 'week'"
+        ref="gridEl"
+        class="grid"
+        :class="weekMotion ? 'week-slide-' + weekMotion : ''"
+        @pointerdown="onGridPointerDown"
+      >
+        <div class="corner" />
+        <div
+          v-for="(day, di) in DAYS"
+          :key="'day-' + di"
+          class="day-head"
+          :style="{ gridColumn: di + 2, gridRow: 1 }"
+        >
+          <span class="day-name">{{ day }}</span>
+          <span v-if="weekDateLabels[di]" class="day-date">{{ weekDateLabels[di] }}</span>
+        </div>
+
+        <template v-for="(time, pi) in PERIODS" :key="'period-' + pi">
+          <div class="period" :style="{ gridColumn: 1, gridRow: pi + 2 }">
+            <span class="period-index">{{ pi + 1 }}</span>
+            <span class="period-time">{{ time }}</span>
+          </div>
+          <button
+            v-for="(_day, di) in DAYS"
+            :key="`cell-${pi}-${di}`"
+            type="button"
+            class="cell"
+            :aria-label="`${DAYS[di]}第 ${pi + 1} 节，添加课程`"
+            :style="{ gridColumn: di + 2, gridRow: pi + 2 }"
+            @click="openNew(di + 1, pi + 1)"
+          />
+        </template>
+
+        <button
+          v-for="course in visibleCourses"
+          :key="course.id"
+          type="button"
+          class="course"
+          :style="{
+            gridColumn: course.day + 1,
+            gridRow: `${course.start + 1} / span ${course.end - course.start + 1}`,
+            background: course.color,
+          }"
+          @click="openEdit(course)"
+        >
+          <strong>{{ course.name }}</strong>
+          <span v-if="course.room">@{{ course.room }}</span>
+          <span v-if="course.teacher">{{ course.teacher }}</span>
+        </button>
+      </main>
+
+      <section
+        v-else
+        class="daily"
+        :class="weekMotion ? 'week-slide-' + weekMotion : ''"
+        aria-label="每日课程"
+        @pointerdown="onPagePointerDown"
+      >
+        <div class="day-chips" role="tablist" aria-label="选择星期">
+          <button
+            v-for="(day, i) in DAYS"
+            :key="day"
+            type="button"
+            class="day-chip"
+            role="tab"
+            :class="{
+              active: selectedDay === i + 1,
+              today: todayNumber === i + 1 && viewingCurrentWeek,
+            }"
+            :aria-selected="selectedDay === i + 1"
+            :aria-label="dayChipLabel(i)"
+            @click="selectedDay = i + 1"
+          >
+            <span class="day-chip-name">{{ day }}</span>
+            <span v-if="weekDateLabels[i]" class="day-chip-date">{{ weekDateLabels[i] }}</span>
+          </button>
+        </div>
+
+        <div :key="selectedDay" class="day-content">
+          <div v-if="dailyCourses.length" class="day-schedule">
+            <div class="day-schedule-inner">
+              <template v-for="(time, pi) in PERIODS" :key="'day-period-' + pi">
+                <div class="day-time" :style="{ gridColumn: 1, gridRow: pi + 1 }">
+                  <span class="day-period-index">{{ pi + 1 }}</span>
+                  <span class="day-period-time">{{ time }}</span>
+                </div>
+                <div class="day-slot" :style="{ gridColumn: 2, gridRow: pi + 1 }" />
+              </template>
+
+              <button
+                v-for="course in dailyCourses"
+                :key="course.id"
+                type="button"
+                class="day-course"
+                :style="{
+                  gridColumn: 2,
+                  gridRow: `${course.start} / span ${course.end - course.start + 1}`,
+                  background: course.color,
+                }"
+                @click="openEdit(course)"
+              >
+                <strong>{{ course.name }}</strong>
+                <span v-if="course.room">@{{ course.room }}</span>
+                <span v-if="course.teacher">{{ course.teacher }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-else class="day-empty">{{ DAYS[selectedDay - 1] }}没有课</div>
+        </div>
+      </section>
+      </div>
+
+      <footer class="foot">
+        <div class="foot-actions">
+          <button type="button" class="pill" @click="openImport">导入课表</button>
+          <button type="button" class="pill" @click="openReminders">时间提醒</button>
+          <button type="button" class="pill" @click="openAppearance">外观</button>
+        </div>
+        <div
+          class="page-tabs"
+          role="tablist"
+          aria-label="视图"
+          @pointerdown="onPagePointerDown"
+        >
+          <span
+            class="tab-indicator"
+            :class="{ right: page === 'day' }"
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            class="tab"
+            role="tab"
+            :class="{ active: page === 'week' }"
+            :aria-selected="page === 'week'"
+            @click="switchPage('week')"
+          >
+            周课表
+          </button>
+          <button
+            type="button"
+            class="tab"
+            role="tab"
+            :class="{ active: page === 'day' }"
+            :aria-selected="page === 'day'"
+            @click="switchPage('day')"
+          >
+            每日课程
+          </button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- 课程编辑 -->
+    <div v-if="showEditor" class="overlay" @click.self="closeEditor">
+      <form class="editor" role="dialog" aria-modal="true" @submit.prevent="saveEditor">
+        <h2>{{ editingId ? '编辑课程' : '添加课程' }}</h2>
+
+        <label class="field">
+          <span>课程名</span>
+          <input
+            v-model="form.name"
+            type="text"
+            maxlength="30"
+            placeholder="如：高等数学"
+            autofocus
+          />
+        </label>
+
+        <div class="row">
+          <label class="field">
+            <span>老师</span>
+            <input v-model="form.teacher" type="text" maxlength="20" placeholder="可不填" />
+          </label>
+          <label class="field">
+            <span>教室</span>
+            <input v-model="form.room" type="text" maxlength="20" placeholder="可不填" />
+          </label>
+        </div>
+
+        <div class="row">
+          <label class="field">
+            <span>星期</span>
+            <select v-model.number="form.day">
+              <option v-for="(day, i) in DAYS" :key="day" :value="i + 1">{{ day }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>开始节次</span>
+            <select v-model.number="form.start">
+              <option v-for="(_, i) in PERIODS" :key="i" :value="i + 1">第 {{ i + 1 }} 节</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>结束节次</span>
+            <select v-model.number="form.end">
+              <option v-for="(_, i) in PERIODS" :key="i" :value="i + 1">第 {{ i + 1 }} 节</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>上课周次</span>
+          <input
+            v-model="form.weeksText"
+            type="text"
+            maxlength="40"
+            placeholder="留空表示每周；如 1-18、1-17单、2-18双"
+          />
+        </label>
+
+        <fieldset class="field colors">
+          <legend>颜色</legend>
+          <div class="swatches">
+            <button
+              v-for="color in COURSE_COLORS"
+              :key="color"
+              type="button"
+              class="swatch"
+              :class="{ active: form.color === color }"
+              :style="{ background: color }"
+              :aria-label="`选择颜色 ${color}`"
+              :aria-pressed="form.color === color"
+              @click="form.color = color"
+            />
+            <label class="color-picker" title="自定义颜色">
+              <input
+                v-model="form.color"
+                type="color"
+                aria-label="自定义课程颜色"
+              />
+              <span>自定义</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <p v-if="formError" class="error">{{ formError }}</p>
+
+        <div class="buttons">
+          <button v-if="editingId" type="button" class="btn danger" @click="deleteEditing">
+            删除
+          </button>
+          <span class="spacer" />
+          <button type="button" class="btn" @click="closeEditor">取消</button>
+          <button type="submit" class="btn primary">保存</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 导入教务课表 -->
+    <div v-if="showImport" class="overlay" @click.self="closeImport">
+      <form class="editor" role="dialog" aria-modal="true" @submit.prevent="submitImport">
+        <h2>导入课表</h2>
+        <p class="note">
+          使用学校统一身份认证读取本学期个人课表。密码只用于本次登录，不会保存在本机。
+          导入会覆盖当前课表，没有固定时间的实践课会被跳过。
+        </p>
+
+        <label class="field">
+          <span>学号</span>
+          <input
+            v-model="importForm.username"
+            type="text"
+            maxlength="30"
+            autocomplete="off"
+            placeholder="教务系统账号"
+            autofocus
+          />
+        </label>
+
+        <label class="field">
+          <span>密码</span>
+          <input
+            v-model="importForm.password"
+            type="password"
+            maxlength="100"
+            autocomplete="off"
+            placeholder="教务系统密码"
+          />
+        </label>
+
+        <p v-if="importError" class="error">{{ importError }}</p>
+
+        <div class="buttons">
+          <span class="spacer" />
+          <button type="button" class="btn" :disabled="importLoading" @click="closeImport">
+            取消
+          </button>
+          <button type="submit" class="btn primary" :disabled="importLoading">
+            {{ importLoading ? '导入中…' : '登录并导入' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 跳转周次 -->
+    <div v-if="showWeekJump" class="overlay" @click.self="closeWeekJump">
+      <div class="editor" role="dialog" aria-modal="true" aria-label="跳转周次">
+        <h2>跳转周次</h2>
+        <div class="week-grid">
+          <button
+            v-for="week in MAX_WEEK"
+            :key="week"
+            type="button"
+            class="week-choice"
+            :class="{ active: week === viewWeek, current: week === currentWeek }"
+            :aria-label="week === currentWeek ? '第 ' + week + ' 周（本周）' : '第 ' + week + ' 周'"
+            @click="jumpToWeek(week)"
+          >
+            {{ week }}
+          </button>
+        </div>
+        <p class="hint">左右滑动课表也可以切换周次。</p>
+        <section class="semester-setting">
+          <label class="field">
+            <span>开学第一周周一</span>
+            <input
+              type="date"
+              :value="semesterStart ?? ''"
+              @change="onSemesterStartChange"
+            />
+          </label>
+          <p class="hint">设置后会显示每天日期，并标出本周；选择其他日期会自动调整到所在周的周一。</p>
+          <p v-if="semesterNotice" class="notice">{{ semesterNotice }}</p>
+          <div v-if="semesterStart" class="semester-status">
+            <span>{{ semesterStatusText }}</span>
+            <button
+              v-if="currentWeek"
+              type="button"
+              class="btn small"
+              @click="jumpToCurrentWeek"
+            >
+              回到本周
+            </button>
+            <button
+              type="button"
+              class="btn small danger"
+              @click="clearSemesterStart"
+            >
+              清除
+            </button>
+          </div>
+        </section>
+        <div class="buttons">
+          <span class="spacer" />
+          <button type="button" class="btn" @click="closeWeekJump">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 外观 -->
+    <div v-if="showAppearance" class="overlay" @click.self="closeAppearance">
+      <div class="editor" role="dialog" aria-modal="true" aria-label="外观设置">
+        <h2>外观</h2>
+
+        <section class="appearance-section">
+          <h3>壁纸</h3>
+          <div
+            v-if="wallpaper"
+            class="wallpaper-preview"
+            :style="{ backgroundImage: `url(${wallpaper})` }"
+          />
+          <div class="buttons">
+            <button
+              type="button"
+              class="btn"
+              :disabled="wallpaperLoading"
+              @click="pickWallpaper"
+            >
+              {{ wallpaperLoading ? '处理中…' : '选择图片' }}
+            </button>
+            <button
+              v-if="wallpaper"
+              type="button"
+              class="btn danger"
+              :disabled="wallpaperLoading"
+              @click="removeWallpaper"
+            >
+              移除壁纸
+            </button>
+          </div>
+          <input
+            ref="wallpaperInput"
+            class="file-input"
+            type="file"
+            accept="image/*"
+            @change="onWallpaperChange"
+          />
+          <p class="hint">图片会铺满整个应用，只在本机压缩保存，不会上传。</p>
+        </section>
+
+        <section class="appearance-section">
+          <h3>液态玻璃</h3>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <strong>磨砂玻璃质感</strong>
+              <p class="hint">开启后课表、底栏和弹窗会变成半透明磨砂玻璃，壁纸会透出来；关闭时也会显示壁纸。</p>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              :class="{ on: !!settings.liquidGlass }"
+              :aria-checked="!!settings.liquidGlass"
+              aria-label="液态玻璃效果"
+              @click="toggleLiquidGlass"
+            >
+              <span class="switch-knob" />
+            </button>
+          </div>
+        </section>
+
+        <section class="appearance-section">
+          <h3>主题色（色盘）</h3>
+          <div class="swatches">
+            <button
+              v-for="color in THEME_COLORS"
+              :key="color"
+              type="button"
+              class="swatch"
+              :class="{ active: accent === color }"
+              :style="{ background: color }"
+              :aria-label="`主题色 ${color}`"
+              :aria-pressed="accent === color"
+              @click="setAccent(color)"
+            />
+            <label class="color-picker" title="自定义主题色">
+              <input
+                type="color"
+                :value="accent"
+                aria-label="自定义主题色"
+                @input="onAccentInput"
+              />
+              <span>自定义</span>
+            </label>
+          </div>
+        </section>
+
+        <p v-if="appearanceError" class="error">{{ appearanceError }}</p>
+
+        <div class="buttons">
+          <span class="spacer" />
+          <button type="button" class="btn primary" @click="closeAppearance">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 时间提醒 -->
+    <div v-if="showReminders" class="overlay" @click.self="closeReminders">
+      <form class="editor" role="dialog" aria-modal="true" @submit.prevent="addReminder">
+        <h2>时间提醒</h2>
+        <p class="note">自由添加提醒时间，到点由手机本地通知提醒你。</p>
+
+        <label class="field">
+          <span>提醒内容</span>
+          <input
+            v-model="reminderForm.title"
+            type="text"
+            maxlength="40"
+            placeholder="如：高数课带作业"
+            autofocus
+          />
+        </label>
+
+        <div class="row">
+          <label class="field">
+            <span>时间</span>
+            <input v-model="reminderForm.datetime" type="datetime-local" />
+          </label>
+          <label class="field">
+            <span>重复</span>
+            <select v-model="reminderForm.repeat">
+              <option value="none">仅一次</option>
+              <option value="daily">每天</option>
+              <option value="weekly">每周</option>
+            </select>
+          </label>
+        </div>
+
+        <p class="hint">
+          提醒按手机本地时间{{ timeZoneName ? `（${timeZoneName}）` : '' }}触发；选择“每天/每周”时只使用所选时刻，每周提醒还会使用所选星期。
+        </p>
+
+        <p v-if="reminderError" class="error">{{ reminderError }}</p>
+        <p v-if="reminderNotice" class="notice">{{ reminderNotice }}</p>
+
+        <div class="buttons">
+          <button type="submit" class="btn primary" :disabled="reminderLoading">
+            {{ reminderLoading ? '保存中…' : '添加提醒' }}
+          </button>
+          <span class="spacer" />
+          <button type="button" class="btn" @click="closeReminders">关闭</button>
+        </div>
+
+        <div v-if="sortedReminders.length" class="reminder-list">
+          <div v-for="reminder in sortedReminders" :key="reminder.id" class="reminder-item">
+            <div class="reminder-main">
+              <strong>{{ reminder.title }}</strong>
+              <span>{{ reminderTimeText(reminder) }}</span>
+            </div>
+            <button
+              type="button"
+              class="btn danger small"
+              @click="removeReminder(reminder)"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+        <p v-else class="hint">还没有提醒。</p>
+
+        <p class="hint">
+          需要允许通知权限；安卓手机如果未开启“闹钟和提醒”权限，提醒可能延迟几分钟。真正的“灵动岛”效果依赖手机厂商支持，普通通知无法保证在所有机型上显示为灵动岛。
+        </p>
+      </form>
+    </div>
+
+    <div v-if="toast" class="toast" role="status">{{ toast }}</div>
+  </div>
+</template>
+
+<style scoped>
+.app {
+  position: relative;
+  height: 100%;
+  isolation: isolate;
+}
+
+.wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.wallpaper::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(245, 246, 248, 0.32), rgba(245, 246, 248, 0.16));
+}
+
+.shell {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 16px 8px;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.page-tabs {
+  position: relative;
+  display: flex;
+  width: 100%;
+  padding: 0 0 env(safe-area-inset-bottom);
+  border-top: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tab {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 14px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.tab.active {
+  background: transparent;
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 50%;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--brand);
+  transform: translateX(0);
+  transition: transform 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  pointer-events: none;
+}
+
+.tab-indicator.right {
+  transform: translateX(100%);
+}
+
+.week-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  padding: 8px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.week-pill-main {
+  font-weight: 500;
+}
+
+.week-pill-range {
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 500;
+  opacity: 0.72;
+}
+
+.page-viewport {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.grid {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px;
+  display: grid;
+  grid-template-columns: 34px repeat(7, minmax(0, 1fr));
+  grid-template-rows: minmax(28px, auto) repeat(10, minmax(42px, 1fr));
+  gap: 2px;
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 4px;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.grid.swiping,
+.page-viewport.swiping {
+  transition: none !important;
+}
+
+.corner,
+.day-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 1px 0;
+  font-size: 11px;
+  line-height: 1.1;
+  color: var(--muted);
+}
+
+.day-date {
+  font-size: 9px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.82;
+}
+
+.period {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.period-index {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.period-time {
+  font-size: 8px;
+  color: var(--muted);
+}
+
+.cell {
+  background: #fafbfc;
+  border-radius: 6px;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.cell:active {
+  background: var(--brand-soft);
+}
+
+.course {
+  z-index: 1;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 0;
+  padding: 4px;
+  width: 100%;
+  height: 100%;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  font-size: 10px;
+  line-height: 1.25;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.course:active {
+  filter: brightness(0.94);
+}
+
+.course strong {
+  font-size: 11px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.course span {
+  opacity: 0.92;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daily {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.day-chips {
+  display: flex;
+  gap: 4px;
+}
+
+.day-chip {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 7px 0 12px;
+  text-align: center;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.day-chip-date {
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+.day-chip.active .day-chip-date {
+  opacity: 0.9;
+}
+
+.day-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+
+.day-chip.today::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.day-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: day-in 220ms ease-out;
+}
+
+.day-schedule {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 4px;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.day-schedule-inner {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  grid-template-rows: repeat(10, minmax(44px, 1fr));
+  gap: 2px;
+  min-height: 100%;
+}
+
+.day-time {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.day-period-index {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.day-period-time {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.day-slot {
+  background: #fafbfc;
+  border-radius: 8px;
+}
+
+.day-course {
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.day-course strong {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.day-course span {
+  opacity: 0.92;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.day-empty {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  flex: none;
+}
+
+.foot-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px 6px;
+}
+
+.pill {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  padding: 8px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.pill:active {
+  opacity: 0.7;
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(20, 25, 40, 0.45);
+  animation: overlay-in 160ms ease-out;
+}
+
+.editor {
+  width: 100%;
+  max-width: 380px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 16px;
+  padding: 18px 16px 14px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: editor-in 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.editor h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.editor h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+}
+
+.field input,
+.field select {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.field input:focus,
+.field select:focus {
+  outline: 2px solid var(--brand-ring);
+  border-color: var(--brand);
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+.colors {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.colors legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.5);
+}
+
+.swatch.active {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--text);
+}
+
+.color-picker {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.color-picker input[type='color'] {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.file-input {
+  display: none;
+}
+
+.error {
+  margin: 0;
+  font-size: 12px;
+  color: #d64545;
+}
+
+.notice {
+  margin: 0;
+  font-size: 12px;
+  color: #2f7d4f;
+  line-height: 1.5;
+}
+
+.note {
+  margin: 0;
+  font-size: 12px;
+  color: #5a6275;
+  line-height: 1.5;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.btn {
+  font: inherit;
+  font-size: 14px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.btn.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.btn.danger {
+  background: #fff;
+  border-color: #f0c4c4;
+  color: #d64545;
+}
+
+.btn.small {
+  font-size: 12px;
+  padding: 5px 10px;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.reminder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.reminder-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reminder-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.reminder-main strong {
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.week-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.week-choice {
+  font: inherit;
+  font-size: 14px;
+  padding: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f8fa;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.week-choice.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+
+.week-choice.current:not(.active) {
+  border-color: var(--brand);
+  color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand-ring);
+  font-weight: 600;
+}
+
+.semester-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.semester-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.semester-status > span {
+  flex: 1;
+  min-width: 110px;
+}
+
+.appearance-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.appearance-section + .appearance-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.setting-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.setting-copy strong {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.switch {
+  flex: none;
+  width: 48px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #dfe3ea;
+  cursor: pointer;
+  transition:
+    background-color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.switch.on {
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+  transition: transform 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.switch.on .switch-knob {
+  transform: translateX(20px);
+}
+
+.wallpaper-preview {
+  height: 120px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: #eef1f6;
+  background-size: cover;
+  background-position: center;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(92vw, 520px);
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(31, 36, 48, 0.92);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  animation: toast-in 200ms ease-out;
+}
+
+/* ---------- 壁纸覆盖所有版面（非玻璃） ---------- */
+.has-wallpaper .grid,
+.has-wallpaper .day-schedule,
+.has-wallpaper .day-empty {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.has-wallpaper .cell,
+.has-wallpaper .day-slot {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.has-wallpaper .cell:active {
+  background: var(--brand-soft);
+}
+
+.has-wallpaper .page-tabs {
+  background: rgba(255, 255, 255, 0.66);
+  border-top-color: rgba(255, 255, 255, 0.55);
+}
+
+.has-wallpaper .day-chip {
+  background: rgba(255, 255, 255, 0.52);
+  color: #4d5565;
+}
+
+.has-wallpaper .day-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.has-wallpaper .tab {
+  color: #4d5565;
+}
+
+.has-wallpaper .tab.active {
+  color: var(--brand);
+}
+
+.has-wallpaper .week-pill,
+.has-wallpaper .pill {
+  background: rgba(255, 255, 255, 0.58);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.has-wallpaper .editor {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.has-wallpaper .overlay {
+  background: rgba(20, 25, 40, 0.32);
+}
+
+.has-wallpaper .week-choice {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.has-wallpaper .btn:not(.primary):not(.danger) {
+  background: rgba(255, 255, 255, 0.7);
+}
+
+/* ---------- 液态玻璃（Liquid Glass） ---------- */
+.liquid-glass .wallpaper::after {
+  background: linear-gradient(180deg, rgba(245, 246, 248, 0.14), rgba(245, 246, 248, 0.04));
+}
+
+.liquid-glass .grid,
+.liquid-glass .day-schedule,
+.liquid-glass .day-empty {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.46),
+    rgba(255, 255, 255, 0.2) 46%,
+    rgba(255, 255, 255, 0.34)
+  );
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 10px 28px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+.liquid-glass .page-tabs {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.48),
+    rgba(255, 255, 255, 0.28)
+  );
+  border-top: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 -8px 24px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+.liquid-glass .cell,
+.liquid-glass .day-slot {
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.liquid-glass .cell:active {
+  background: var(--brand-soft);
+}
+
+.liquid-glass .day-chip {
+  background: rgba(255, 255, 255, 0.34);
+  border-color: rgba(255, 255, 255, 0.5);
+  color: #374151;
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(160%);
+}
+
+.liquid-glass .day-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.liquid-glass .tab {
+  color: #374151;
+}
+
+.liquid-glass .tab.active {
+  color: var(--brand);
+}
+
+.liquid-glass .week-pill,
+.liquid-glass .pill {
+  background: rgba(255, 255, 255, 0.4);
+  border-color: rgba(255, 255, 255, 0.6);
+  box-shadow:
+    0 4px 16px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+}
+
+.liquid-glass .editor {
+  background: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.72),
+    rgba(255, 255, 255, 0.5)
+  );
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  box-shadow:
+    0 22px 60px rgba(15, 23, 42, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(26px) saturate(160%);
+}
+
+.liquid-glass .overlay {
+  background: rgba(20, 25, 40, 0.24);
+  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(7px);
+}
+
+.liquid-glass .week-choice {
+  background: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.48);
+}
+
+.liquid-glass .week-choice.active {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.liquid-glass .btn:not(.primary):not(.danger) {
+  background: rgba(255, 255, 255, 0.46);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.liquid-glass .course,
+.liquid-glass .day-course {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 5px 14px rgba(15, 23, 42, 0.12);
+}
+
+.liquid-glass .switch {
+  background: rgba(255, 255, 255, 0.42);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.liquid-glass .switch.on {
+  background: var(--brand);
+}
+
+@keyframes day-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.week-slide-next {
+  animation: week-slide-next 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.week-slide-prev {
+  animation: week-slide-prev 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.page-slide-next {
+  animation: page-slide-next 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.page-slide-prev {
+  animation: page-slide-prev 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+@keyframes week-slide-next {
+  from {
+    opacity: 0.45;
+    transform: translateX(26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes week-slide-prev {
+  from {
+    opacity: 0.45;
+    transform: translateX(-26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes page-slide-next {
+  from {
+    opacity: 0.4;
+    transform: translateX(36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes page-slide-prev {
+  from {
+    opacity: 0.4;
+    transform: translateX(-36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes editor-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+</style>

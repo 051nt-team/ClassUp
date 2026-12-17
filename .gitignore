@@ -1,0 +1,33 @@
+node_modules/
+dist/
+.npm-cache/
+.vite/
+*.local
+.env
+.env.*
+
+# 调研、预览、临时构建
+.research/
+.preview/
+.gradle-home/
+
+# Android / 编辑器
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/app/src/main/assets/public/
+*.iml
+.idea/
+.vscode/
+.DS_Store
+
+# 构建产物 / 签名文件不要提交
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# 日志
+*.log
