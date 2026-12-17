@@ -8,6 +8,13 @@ const SETTINGS_KEY = 'classup.settings.v1';
 const WALLPAPER_KEY = 'classup.wallpaper.v1';
 const MAX_WALLPAPER_LENGTH = 3_000_000;
 
+export type WallpaperFit = 'cover' | 'contain';
+export type WallpaperFocus = 'center' | 'top' | 'bottom';
+
+export const DEFAULT_WALLPAPER_FIT: WallpaperFit = 'cover';
+export const DEFAULT_WALLPAPER_FOCUS: WallpaperFocus = 'center';
+export const DEFAULT_WALLPAPER_VEIL = 24;
+
 export interface AppSettings {
   /** 当前查看的周次；不设置时为第 1 周 */
   viewWeek?: number;
@@ -17,6 +24,12 @@ export interface AppSettings {
   liquidGlass?: boolean;
   /** 开学第一周周一，格式 YYYY-MM-DD */
   semesterStart?: string;
+  /** 壁纸显示方式：铺满屏幕 / 完整显示 */
+  wallpaperFit?: WallpaperFit;
+  /** 壁纸焦点位置 */
+  wallpaperFocus?: WallpaperFocus;
+  /** 壁纸淡化程度，0-60（百分比） */
+  wallpaperVeil?: number;
 }
 
 function isCourse(value: unknown): value is Course {
@@ -90,6 +103,25 @@ export function loadSettings(): AppSettings {
     if (typeof source.semesterStart === 'string') {
       const normalized = normalizeToMonday(source.semesterStart);
       if (normalized) settings.semesterStart = normalized;
+    }
+    if (source.wallpaperFit === 'cover' || source.wallpaperFit === 'contain') {
+      settings.wallpaperFit = source.wallpaperFit;
+    }
+    if (
+      source.wallpaperFocus === 'center' ||
+      source.wallpaperFocus === 'top' ||
+      source.wallpaperFocus === 'bottom'
+    ) {
+      settings.wallpaperFocus = source.wallpaperFocus;
+    }
+    if (
+      typeof source.wallpaperVeil === 'number' &&
+      Number.isFinite(source.wallpaperVeil)
+    ) {
+      settings.wallpaperVeil = Math.min(
+        60,
+        Math.max(0, Math.round(source.wallpaperVeil)),
+      );
     }
     return settings;
   } catch {

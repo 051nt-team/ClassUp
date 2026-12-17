@@ -4,4 +4,6 @@
     <string name="title_activity_main">ClassUp</string>
     <string name="package_name">com.classup.app</string>
     <string name="custom_url_scheme">com.classup.app</string>
+    <string name="widget_name">ClassUp 今日课程</string>
+    <string name="widget_description">今日剩余课程、上课时间、教室与教学进度</string>
 </resources>

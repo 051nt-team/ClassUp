@@ -1,7 +1,23 @@
-const MAX_SIDE = 1600;
-const MAX_DATA_URL_LENGTH = 1_500_000;
+const MAX_SIDE = 2560;
+const MAX_DATA_URL_LENGTH = 1_800_000;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
-const QUALITY_STEPS = [0.82, 0.72, 0.62, 0.52, 0.42];
+const QUALITY_STEPS = [0.9, 0.82, 0.74, 0.66, 0.58, 0.5];
+const SCALE_STEPS = 4;
+
+let webpEncoding: boolean | undefined;
+
+function supportsWebpEncoding(): boolean {
+  if (webpEncoding !== undefined) return webpEncoding;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    webpEncoding = canvas.toDataURL('image/webp').startsWith('data:image/webp');
+  } catch {
+    webpEncoding = false;
+  }
+  return webpEncoding;
+}
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -14,11 +30,12 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 /**
- * 把用户选的图片压缩成适合保存在本地的 JPEG data URL。
+ * 把用户选的图片压缩成适合保存在本地的 data URL。
+ * 优先使用 WebP（在相近体积下保留更多细节），不支持时退回 JPEG。
  * 只在本机处理，不会上传。
  */
 export async function compressImageFile(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
+  if (file.type && !file.type.startsWith('image/')) {
     throw new Error('请选择图片文件');
   }
   if (file.size > MAX_FILE_BYTES) {
@@ -37,18 +54,21 @@ export async function compressImageFile(file: File): Promise<string> {
     if (!context) throw new Error('当前设备无法处理图片');
 
     let scale = Math.min(1, MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    const mime = supportsWebpEncoding() ? 'image/webp' : 'image/jpeg';
+    for (let attempt = 0; attempt < SCALE_STEPS; attempt += 1) {
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
       context.fillStyle = '#ffffff';
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
       for (const quality of QUALITY_STEPS) {
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const dataUrl = canvas.toDataURL(mime, quality);
         if (dataUrl.length <= MAX_DATA_URL_LENGTH) return dataUrl;
       }
-      scale *= 0.7;
+      scale *= 0.72;
     }
     throw new Error('图片处理之后仍然太大，请换一张更小的图片');
   } finally {

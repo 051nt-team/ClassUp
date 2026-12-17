@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import packageInfo from '../package.json';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { DAYS, PERIODS, SAMPLE_COURSES } from './sample';
 import type { Course, Reminder, ReminderRepeat } from './types';
 import {
+  DEFAULT_WALLPAPER_FIT,
+  DEFAULT_WALLPAPER_FOCUS,
+  DEFAULT_WALLPAPER_VEIL,
   loadCourses,
   loadSettings,
   loadWallpaper,
@@ -11,7 +15,7 @@ import {
   saveSettings,
   saveWallpaper,
 } from './storage';
-import type { AppSettings } from './storage';
+import type { AppSettings, WallpaperFit, WallpaperFocus } from './storage';
 import {
   dateForWeekDay,
   formatMonthDay,
@@ -51,6 +55,23 @@ import {
   scheduleReminder,
 } from './notify';
 import { compressImageFile } from './wallpaper';
+import { extractRoomNumber } from './room';
+import {
+  PERIOD_GROUPS,
+  buildWidgetData,
+  courseEndMinutes,
+  courseStartMinutes,
+  courseTimeRange,
+  getCourseStatus,
+  getCourseStatusForDate,
+  getDayCourseProgress,
+  minutesFromDate,
+  remainingMinutes,
+} from './schedule';
+import type { CourseStatus, PeriodSlot } from './schedule';
+import { pushScheduleWidget, requestPinScheduleWidget } from './widget';
+import { buildShareText, parseShareInput, shareTimetableText } from './share';
+import type { SharedTimetable } from './share';
 
 interface JwxtImportPlugin {
   importTimetable(options: { username: string; password: string }): Promise<{
@@ -61,6 +82,14 @@ interface JwxtImportPlugin {
 }
 
 const JwxtImport = registerPlugin<JwxtImportPlugin>('JwxtImport');
+
+const isNativePlatform = Capacitor.isNativePlatform();
+const repoUrl = 'https://github.com/051nt-team/ClassUp';
+const repoLinkTarget = isNativePlatform ? undefined : '_blank';
+const authorLine = typeof packageInfo.author === 'string' ? packageInfo.author : '';
+const authorEmail = /<([^>]+)>/.exec(authorLine)?.[1] ?? '';
+const authorName = authorLine.replace(/<[^>]+>/, '').trim() || 'suiya111';
+const appVersion = packageInfo.version;
 
 type Page = 'week' | 'day';
 type MotionDirection = 'next' | 'prev';
@@ -80,8 +109,8 @@ function createId(): string {
   return `c-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getTodayWeekday(): number {
-  const day = new Date().getDay();
+function getTodayWeekday(date = new Date()): number {
+  const day = date.getDay();
   return day === 0 ? 7 : day;
 }
 
@@ -99,6 +128,25 @@ const themeStyle = computed(() => ({
   '--brand-ring': hexToRgba(accent.value, 0.25),
 }));
 const wallpaper = ref<string | undefined>(loadWallpaper());
+const wallpaperFit = computed<WallpaperFit>(
+  () => settings.value.wallpaperFit ?? DEFAULT_WALLPAPER_FIT,
+);
+const wallpaperFocus = computed<WallpaperFocus>(
+  () => settings.value.wallpaperFocus ?? DEFAULT_WALLPAPER_FOCUS,
+);
+const wallpaperVeil = computed(
+  () => settings.value.wallpaperVeil ?? DEFAULT_WALLPAPER_VEIL,
+);
+const wallpaperFocusCss = computed(() => {
+  if (wallpaperFocus.value === 'top') return 'center top';
+  if (wallpaperFocus.value === 'bottom') return 'center bottom';
+  return 'center center';
+});
+const appStyle = computed(() => ({
+  ...themeStyle.value,
+  '--wallpaper-focus': wallpaperFocusCss.value,
+  '--wallpaper-veil': (wallpaperVeil.value / 100).toFixed(2),
+}));
 const courses = ref<Course[]>(loadCourses(SAMPLE_COURSES));
 
 watch(
@@ -109,13 +157,17 @@ watch(
   { deep: true },
 );
 
+const now = ref(new Date());
+const nowMinutes = computed(() => minutesFromDate(now.value));
+const todayNumber = computed(() => getTodayWeekday(now.value));
 const page = ref<Page>('week');
 const selectedDay = ref(getTodayWeekday());
-const todayNumber = ref(getTodayWeekday());
 const weekMotion = ref<MotionDirection | ''>('');
 const pageMotion = ref<MotionDirection | ''>('');
+const dayMotion = ref<MotionDirection | ''>('');
 let weekMotionTimer: number | undefined;
 let pageMotionTimer: number | undefined;
+let dayMotionTimer: number | undefined;
 const gridEl = ref<HTMLElement | null>(null);
 const pageViewportEl = ref<HTMLElement | null>(null);
 
@@ -135,6 +187,14 @@ function playPageMotion(direction: MotionDirection) {
   }, 280);
 }
 
+function playDayMotion(direction: MotionDirection) {
+  dayMotion.value = direction;
+  if (dayMotionTimer) window.clearTimeout(dayMotionTimer);
+  dayMotionTimer = window.setTimeout(() => {
+    dayMotion.value = '';
+  }, 280);
+}
+
 const visibleCourses = computed(() =>
   courses.value.filter((course) => isActiveInWeek(course.weeks, viewWeek.value)),
 );
@@ -147,10 +207,9 @@ const dailyCourses = computed(() =>
 // ---------- 校历：开学第一周周一 ----------
 
 const semesterStart = computed(() => settings.value.semesterStart);
-const todayDate = ref(new Date());
 const semesterInfo = computed<SemesterWeekInfo | null>(() => {
   const start = semesterStart.value;
-  return start ? getSemesterWeekInfo(start, todayDate.value) : null;
+  return start ? getSemesterWeekInfo(start, now.value) : null;
 });
 const currentWeek = computed(() =>
   semesterInfo.value?.state === 'active' ? semesterInfo.value.week : null,
@@ -186,6 +245,176 @@ function dayChipLabel(index: number): string {
   return `${DAYS[index]}${dateLabel ? ` ${dateLabel}` : ''}${isToday ? '（今天）' : ''}`;
 }
 
+// ---------- 今日时间线、课程状态与下一节课 ----------
+
+/** 实际当前周；未设置开学日期时退回当前查看的周，方便直接试用 */
+const actualWeek = computed<number | null>(() => {
+  if (!semesterStart.value) return viewWeek.value;
+  return currentWeek.value;
+});
+
+const widgetWeekLabel = computed(() => {
+  const info = semesterInfo.value;
+  if (!info) return `第 ${viewWeek.value} 周`;
+  if (info.state === 'before') return '未开学';
+  if (info.state === 'after') return '已结束';
+  return `第 ${info.week} 周`;
+});
+
+const actualWeekCourses = computed<Course[]>(() => {
+  const week = actualWeek.value;
+  if (week === null) return [];
+  return courses.value
+    .filter((course) => isActiveInWeek(course.weeks, week))
+    .sort(
+      (a, b) =>
+        a.day - b.day ||
+        a.start - b.start ||
+        a.name.localeCompare(b.name),
+    );
+});
+
+const todayCoursesActual = computed<Course[]>(() =>
+  actualWeekCourses.value.filter((course) => course.day === todayNumber.value),
+);
+
+const doneTodayCount = computed(
+  () =>
+    todayCoursesActual.value.filter(
+      (course) => courseEndMinutes(course) <= nowMinutes.value,
+    ).length,
+);
+
+const dayProgress = computed(() =>
+  getDayCourseProgress(todayCoursesActual.value, now.value),
+);
+const dayProgressPercent = computed(() => dayProgress.value.percent);
+
+interface NextCourseInfo {
+  course: Course;
+  ongoing: boolean;
+  room: string;
+  timeRange: string;
+  dayLabel: string;
+}
+
+const nextCourseInfo = computed<NextCourseInfo | null>(() => {
+  const current = nowMinutes.value;
+  for (const course of todayCoursesActual.value) {
+    const start = courseStartMinutes(course);
+    const end = courseEndMinutes(course);
+    if (current >= end) continue;
+    return {
+      course,
+      ongoing: current >= start,
+      room: extractRoomNumber(course.room),
+      timeRange: courseTimeRange(course),
+      dayLabel: '今天',
+    };
+  }
+  return null;
+});
+
+function statusFor(course: Course): CourseStatus {
+  const start = semesterStart.value;
+  const date = start ? dateForWeekDay(start, viewWeek.value, course.day) : null;
+  if (date) return getCourseStatusForDate(course, date, now.value);
+  // 未设置开学第一周周一时不知道具体日期，按星期和当前时间判断
+  return getCourseStatus(course, todayNumber.value, now.value);
+}
+
+function courseStatusLabel(course: Course): string {
+  const status = statusFor(course);
+  if (status === 'ongoing') {
+    const minutes = remainingMinutes(course, now.value);
+    return minutes > 0 ? `进行中 · 剩 ${minutes} 分` : '进行中';
+  }
+  if (status === 'ended') return '已结束';
+  return '';
+}
+
+// ---------- 上午 / 下午 / 晚间分组与网格行映射 ----------
+
+interface GroupRowLayout {
+  key: string;
+  label: string;
+  labelRow: number;
+  periodRows: Array<PeriodSlot & { row: number }>;
+}
+
+function buildRowLayout(startRow: number): GroupRowLayout[] {
+  let row = startRow;
+  return PERIOD_GROUPS.map((group) => {
+    const labelRow = row;
+    row += 1;
+    const periodRows = group.slots.map((slot) => {
+      const item = { ...slot, row };
+      row += 1;
+      return item;
+    });
+    return { key: group.key, label: group.label, labelRow, periodRows };
+  });
+}
+
+const weekRowLayout = computed(() => buildRowLayout(2));
+const dayRowLayout = computed(() => buildRowLayout(1));
+const weekSlotRows = computed(() =>
+  weekRowLayout.value.flatMap((group) => group.periodRows),
+);
+const daySlotRows = computed(() =>
+  dayRowLayout.value.flatMap((group) => group.periodRows),
+);
+
+function buildRowTemplate(
+  layout: GroupRowLayout[],
+  header: string | null,
+  minPeriodHeight: number,
+): string {
+  const parts: string[] = [];
+  if (header) parts.push(header);
+  for (const group of layout) {
+    parts.push('auto');
+    parts.push(`repeat(${group.periodRows.length}, minmax(${minPeriodHeight}px, 1fr))`);
+  }
+  return parts.join(' ');
+}
+
+const weekRowTemplate = computed(() =>
+  buildRowTemplate(weekRowLayout.value, 'minmax(28px, auto)', 42),
+);
+const dayRowTemplate = computed(() =>
+  buildRowTemplate(dayRowLayout.value, null, 44),
+);
+
+function buildPeriodRowMap(layout: GroupRowLayout[]): Map<number, number> {
+  const map = new Map<number, number>();
+  for (const group of layout) {
+    for (const slot of group.periodRows) map.set(slot.period, slot.row);
+  }
+  return map;
+}
+
+const weekPeriodRows = computed(() => buildPeriodRowMap(weekRowLayout.value));
+const dayPeriodRows = computed(() => buildPeriodRowMap(dayRowLayout.value));
+
+function courseGridRow(
+  course: Course,
+  rowMap: Map<number, number>,
+  fallback: number,
+): string {
+  const first = rowMap.get(course.start) ?? fallback;
+  const last = rowMap.get(course.end) ?? first;
+  return `${first} / span ${Math.max(1, last - first + 1)}`;
+}
+
+function weekCourseRow(course: Course): string {
+  return courseGridRow(course, weekPeriodRows.value, 2);
+}
+
+function dayCourseRow(course: Course): string {
+  return courseGridRow(course, dayPeriodRows.value, 1);
+}
+
 function persistSettings(
   patch: Partial<AppSettings>,
   failureMessage = '保存设置失败',
@@ -216,15 +445,13 @@ function switchPage(next: Page, direction?: MotionDirection) {
   if (page.value === next) return;
   playPageMotion(direction ?? (next === 'day' ? 'next' : 'prev'));
   page.value = next;
-  if (next === 'day') todayNumber.value = getTodayWeekday();
 }
 
 const showWeekJump = ref(false);
 const semesterNotice = ref('');
 
 function openWeekJump() {
-  todayDate.value = new Date();
-  todayNumber.value = getTodayWeekday();
+  now.value = new Date();
   semesterNotice.value = '';
   showWeekJump.value = true;
 }
@@ -291,6 +518,16 @@ function clearSemesterStart() {
 
 function jumpToCurrentWeek() {
   if (currentWeek.value) jumpToWeek(currentWeek.value);
+}
+
+/** 重新进入 App 时回到当前教学周；未设置校历或不在教学周内时保留上次查看的周次 */
+function syncViewWeekToCurrent(reference = new Date()) {
+  const start = settings.value.semesterStart;
+  if (!start) return;
+  const info = getSemesterWeekInfo(start, reference);
+  if (info?.state === 'active' && info.week && viewWeek.value !== info.week) {
+    persistSettings({ viewWeek: info.week }, '同步当前周失败');
+  }
 }
 
 // ---------- 手势：滑周次 / 滑页 ----------
@@ -407,6 +644,21 @@ function onGridPointerDown(event: PointerEvent) {
     },
     dragElement: gridEl.value,
     dragFactor: weekDragFactor,
+  });
+}
+
+function changeDay(delta: number) {
+  const next = ((selectedDay.value - 1 + delta + 7) % 7) + 1;
+  if (next === selectedDay.value) return;
+  playDayMotion(delta > 0 ? 'next' : 'prev');
+  selectedDay.value = next;
+}
+
+function onDailyPointerDown(event: PointerEvent) {
+  attachHorizontalSwipe(event, {
+    onSwipe: (dx) => {
+      changeDay(dx < 0 ? 1 : -1);
+    },
   });
 }
 
@@ -553,9 +805,11 @@ const showImport = ref(false);
 const importLoading = ref(false);
 const importError = ref('');
 const importForm = ref({ username: '', password: '' });
+const importSemesterStart = ref('');
 
 function openImport() {
   importForm.value = { username: '', password: '' };
+  importSemesterStart.value = settings.value.semesterStart ?? '';
   importError.value = '';
   showImport.value = true;
 }
@@ -564,7 +818,46 @@ function closeImport() {
   if (importLoading.value) return;
   showImport.value = false;
   importForm.value.password = '';
+  importSemesterStart.value = '';
   importError.value = '';
+}
+
+function normalizeImportSemesterStart() {
+  if (!importSemesterStart.value) return;
+  const normalized = normalizeToMonday(importSemesterStart.value);
+  if (normalized) importSemesterStart.value = normalized;
+}
+
+function targetWeekForSemester(start: string): number {
+  const info = getSemesterWeekInfo(start, now.value);
+  if (info?.state === 'active' && info.week) return info.week;
+  if (info?.state === 'before') return 1;
+  if (info?.state === 'after') return MAX_WEEK;
+  return viewWeek.value;
+}
+
+/**
+ * 保存开学第一周周一并跳转到对应周次，再替换课程。
+ * 用于教务导入和分享码导入两条链路。
+ */
+function applyImportedTimetable(
+  nextCourses: Course[],
+  semesterStartValue: string,
+): boolean {
+  const normalized = normalizeToMonday(semesterStartValue);
+  if (!normalized) return false;
+  now.value = new Date();
+  const targetWeek = targetWeekForSemester(normalized);
+  if (
+    !persistSettings(
+      { semesterStart: normalized, viewWeek: targetWeek },
+      '保存开学第一周周一失败',
+    )
+  ) {
+    return false;
+  }
+  courses.value = nextCourses;
+  return true;
 }
 
 async function submitImport() {
@@ -575,6 +868,16 @@ async function submitImport() {
     importError.value = '请填写学号和密码';
     return;
   }
+  if (!importSemesterStart.value) {
+    importError.value = '请先选择开学第一周周一（用于计算教学周和课程状态）';
+    return;
+  }
+  const normalizedStart = normalizeToMonday(importSemesterStart.value);
+  if (!normalizedStart) {
+    importError.value = '开学第一周周一日期无效，请重新选择';
+    return;
+  }
+  importSemesterStart.value = normalizedStart;
   if (!Capacitor.isNativePlatform()) {
     importError.value = '导入课表需要在安卓 App 内使用';
     return;
@@ -598,11 +901,18 @@ async function submitImport() {
       );
       if (!ok) return;
     }
-    courses.value = summary.courses;
+    if (!applyImportedTimetable(summary.courses, normalizedStart)) {
+      importError.value = '保存开学第一周周一失败，请稍后重试';
+      return;
+    }
     importForm.value.password = '';
+    importSemesterStart.value = '';
     showImport.value = false;
 
-    const parts = [`已导入 ${summary.courses.length} 门课程`];
+    const parts = [
+      `已导入 ${summary.courses.length} 门课程`,
+      `开学第一周周一：${normalizedStart}`,
+    ];
     if (summary.skipped) parts.push(`跳过 ${summary.skipped} 条异常记录`);
     if (summary.unknownWeeks) parts.push(`${summary.unknownWeeks} 条周次未识别，已按每周显示`);
     if (summary.practical) parts.push(`另有 ${summary.practical} 门实践课无固定时间，未导入`);
@@ -612,6 +922,150 @@ async function submitImport() {
   } finally {
     importLoading.value = false;
   }
+}
+
+// ---------- 课表分享与分享码导入 ----------
+
+const showShare = ref(false);
+const shareMode = ref<'share' | 'import'>('share');
+const shareTextValue = ref('');
+const shareError = ref('');
+const shareBusy = ref(false);
+const shareImportInput = ref('');
+const shareImportError = ref('');
+const shareImportPreview = ref<SharedTimetable | null>(null);
+const shareImportStart = ref('');
+
+function refreshShareText() {
+  shareError.value = '';
+  if (!courses.value.length) {
+    shareTextValue.value = '';
+    return;
+  }
+  try {
+    shareTextValue.value = buildShareText({
+      courses: courses.value,
+      semesterStart: semesterStart.value,
+    });
+  } catch (err) {
+    shareTextValue.value = '';
+    shareError.value = errorText(err) || '生成分享内容失败';
+  }
+}
+
+function openShare(mode: 'share' | 'import' = 'share') {
+  showShare.value = true;
+  shareMode.value = mode;
+  shareError.value = '';
+  shareBusy.value = false;
+  shareImportInput.value = '';
+  shareImportError.value = '';
+  shareImportPreview.value = null;
+  shareImportStart.value = '';
+  refreshShareText();
+}
+
+function closeShare() {
+  showShare.value = false;
+  shareError.value = '';
+  shareImportError.value = '';
+  shareImportPreview.value = null;
+  shareImportInput.value = '';
+  shareImportStart.value = '';
+}
+
+function switchShareMode(mode: 'share' | 'import') {
+  shareMode.value = mode;
+  if (mode === 'share' && !shareTextValue.value) refreshShareText();
+}
+
+function openShareFromImport() {
+  if (importLoading.value) return;
+  showImport.value = false;
+  importForm.value.password = '';
+  importError.value = '';
+  importSemesterStart.value = '';
+  openShare('import');
+}
+
+function selectShareText(event: FocusEvent) {
+  const el = event.target as HTMLTextAreaElement | null;
+  el?.select();
+}
+
+async function shareCurrentTimetable() {
+  if (!shareTextValue.value) refreshShareText();
+  if (!shareTextValue.value) {
+    shareError.value = shareError.value || '当前没有可分享的课程';
+    return;
+  }
+  shareError.value = '';
+  shareBusy.value = true;
+  try {
+    await shareTimetableText(shareTextValue.value, '分享课表');
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return;
+    shareError.value = errorText(err) || '系统分享不可用，请手动复制上方分享内容';
+  } finally {
+    shareBusy.value = false;
+  }
+}
+
+function onShareImportInput() {
+  shareImportError.value = '';
+  shareImportPreview.value = null;
+}
+
+function parseShareImport() {
+  shareImportError.value = '';
+  shareImportPreview.value = null;
+  try {
+    const result = parseShareInput(shareImportInput.value);
+    shareImportPreview.value = result;
+    const start = result.semesterStart ?? '';
+    shareImportStart.value = start ? normalizeToMonday(start) ?? start : '';
+  } catch (err) {
+    shareImportError.value = errorText(err) || '分享码解析失败';
+  }
+}
+
+function normalizeShareImportStart() {
+  if (!shareImportStart.value) return;
+  const normalized = normalizeToMonday(shareImportStart.value);
+  if (normalized) shareImportStart.value = normalized;
+  shareImportError.value = '';
+}
+
+function confirmShareImport() {
+  const preview = shareImportPreview.value;
+  if (!preview) {
+    shareImportError.value = '请先解析分享码';
+    return;
+  }
+  if (!shareImportStart.value) {
+    shareImportError.value = '请选择开学第一周周一后再导入';
+    return;
+  }
+  const normalizedStart = normalizeToMonday(shareImportStart.value);
+  if (!normalizedStart) {
+    shareImportError.value = '开学第一周周一日期无效，请重新选择';
+    return;
+  }
+  shareImportStart.value = normalizedStart;
+  if (courses.value.length) {
+    const ok = window.confirm(
+      `导入 ${preview.courses.length} 门分享课程将覆盖当前课表的 ${courses.value.length} 门课程，继续吗？`,
+    );
+    if (!ok) return;
+  }
+  if (!applyImportedTimetable(preview.courses, normalizedStart)) {
+    shareImportError.value = '保存开学第一周周一失败，请稍后重试';
+    return;
+  }
+  closeShare();
+  showToast(
+    `已导入分享课表 ${preview.courses.length} 门课程；开学第一周周一：${normalizedStart}`,
+  );
 }
 
 // ---------- 时间提醒 ----------
@@ -821,6 +1275,33 @@ function toggleLiquidGlass() {
   appearanceError.value = ok ? '' : '保存液态玻璃设置失败，可能是本地存储空间不足';
 }
 
+function saveDisplaySetting(patch: Partial<AppSettings>): boolean {
+  const ok = persistSettings(patch, '保存壁纸显示设置失败');
+  appearanceError.value = ok ? '' : '保存壁纸显示设置失败，可能是本地存储空间不足';
+  return ok;
+}
+
+function setWallpaperFit(fit: WallpaperFit) {
+  if (wallpaperFit.value === fit) return;
+  saveDisplaySetting({ wallpaperFit: fit });
+}
+
+function setWallpaperFocus(focus: WallpaperFocus) {
+  if (wallpaperFocus.value === focus) return;
+  saveDisplaySetting({ wallpaperFocus: focus });
+}
+
+function onWallpaperVeilInput(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const raw = Number(input.value);
+  const value = Number.isFinite(raw)
+    ? Math.min(60, Math.max(0, Math.round(raw)))
+    : wallpaperVeil.value;
+  if (!saveDisplaySetting({ wallpaperVeil: value })) {
+    input.value = String(wallpaperVeil.value);
+  }
+}
+
 // ---------- 提示 ----------
 
 const toast = ref('');
@@ -834,9 +1315,103 @@ function showToast(message: string) {
   }, 5200);
 }
 
+// ---------- 小组件同步与分钟级刷新 ----------
+
+async function syncScheduleWidget() {
+  if (!isNativePlatform) return;
+  try {
+    const { payload, progress } = buildWidgetData({
+      courses: courses.value,
+      week: actualWeek.value,
+      weekLabel: widgetWeekLabel.value,
+      todayWeekday: todayNumber.value,
+      now: now.value,
+    });
+    await pushScheduleWidget(payload, progress);
+  } catch {
+    // 小组件同步失败不影响 App 主流程；下次刷新会重试
+  }
+}
+
+const widgetPinBusy = ref(false);
+
+async function addWidgetShortcut() {
+  if (widgetPinBusy.value) return;
+  if (!isNativePlatform) {
+    showToast('请在安卓 App 内添加桌面小组件');
+    return;
+  }
+  widgetPinBusy.value = true;
+  try {
+    await syncScheduleWidget();
+    const result = await requestPinScheduleWidget();
+    if (!result.supported) {
+      showToast('当前桌面不支持一键添加，请长按桌面 → 小组件 → 选择 ClassUp 今日课程');
+    } else if (result.requested) {
+      showToast('已打开系统确认框，按提示把小组件添加到桌面');
+    } else {
+      showToast('未能打开添加确认框，请长按桌面 → 小组件手动添加');
+    }
+  } catch {
+    showToast('打开小组件添加失败，请长按桌面 → 小组件手动添加');
+  } finally {
+    widgetPinBusy.value = false;
+  }
+}
+
+let clockTimer: number | undefined;
+
+function scheduleClockTick() {
+  if (clockTimer) window.clearTimeout(clockTimer);
+  // 对齐到下一分钟；课程开始/结束和日期切换都会在分钟边界触发重新计算。
+  const delay = Math.max(500, 60_000 - (Date.now() % 60_000) + 120);
+  clockTimer = window.setTimeout(() => {
+    now.value = new Date();
+    scheduleClockTick();
+  }, delay);
+}
+
+function refreshOnForeground() {
+  now.value = new Date();
+  scheduleClockTick();
+  syncViewWeekToCurrent(now.value);
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshOnForeground();
+}
+
+function handleWindowFocus() {
+  if (document.visibilityState === 'visible') refreshOnForeground();
+}
+
+watch(
+  [now, courses, actualWeek, widgetWeekLabel, todayNumber],
+  () => {
+    void syncScheduleWidget();
+  },
+  { deep: true },
+);
+
+watch(todayNumber, (nextDay, previousDay) => {
+  if (selectedDay.value === previousDay) selectedDay.value = nextDay;
+});
+
 onMounted(() => {
-  todayNumber.value = getTodayWeekday();
+  now.value = new Date();
+  syncViewWeekToCurrent(now.value);
+  scheduleClockTick();
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('focus', handleWindowFocus);
   void migrateReminderSchedules(reminders.value);
+  void syncScheduleWidget();
+});
+
+onBeforeUnmount(() => {
+  if (clockTimer) window.clearTimeout(clockTimer);
+  if (dayMotionTimer) window.clearTimeout(dayMotionTimer);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  window.removeEventListener('focus', handleWindowFocus);
 });
 </script>
 
@@ -844,30 +1419,96 @@ onMounted(() => {
   <div
     class="app"
     :class="{ 'has-wallpaper': !!wallpaper, 'liquid-glass': !!settings.liquidGlass }"
-    :style="themeStyle"
+    :style="appStyle"
     @click.capture="onCaptureClick"
     @pointerdown="onRipplePointerDown"
   >
     <div
       v-if="wallpaper"
       class="wallpaper"
-      :style="{ backgroundImage: `url(${wallpaper})` }"
+      :class="{ 'wallpaper-contain': wallpaperFit === 'contain' }"
       aria-hidden="true"
-    />
+    >
+      <img
+        v-if="wallpaperFit === 'contain'"
+        class="wallpaper-fill"
+        :src="wallpaper"
+        alt=""
+        draggable="false"
+        decoding="async"
+      />
+      <img
+        class="wallpaper-image"
+        :src="wallpaper"
+        alt=""
+        draggable="false"
+        decoding="async"
+      />
+    </div>
 
     <div class="shell">
-      <header class="topbar" @pointerdown="onPagePointerDown">
-        <button
-          type="button"
-          class="week-pill"
-          :title="weekRangeText ? '跳转周次与校历（' + weekRangeText + '）' : '跳转周次与校历'"
-          aria-haspopup="dialog"
-          @click="openWeekJump"
+      <section class="today-panel" aria-label="今日进度与课程">
+        <div class="today-meter-head">
+          <div class="today-meter-title">
+            <strong>今日进度</strong>
+            <span>
+              {{ dayProgressPercent }}% ·
+              {{ dayProgress.elapsedMinutes }}/{{ dayProgress.totalMinutes }} 分钟
+            </span>
+          </div>
+          <span class="today-meter-count">
+            已上 {{ doneTodayCount }}/{{ todayCoursesActual.length }} 节
+          </span>
+        </div>
+        <div
+          class="today-track"
+          role="progressbar"
+          aria-label="今日课程时长进度"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="dayProgressPercent"
         >
-          <span class="week-pill-main">第 {{ viewWeek }} 周</span>
-          <span v-if="weekRangeText" class="week-pill-range">{{ weekRangeText }}</span>
-        </button>
-      </header>
+          <span class="today-fill" :style="{ width: dayProgressPercent + '%' }" />
+        </div>
+        <div v-if="nextCourseInfo" class="today-next">
+          <div class="today-next-info">
+            <div class="today-next-title">
+              <span class="today-tag">
+                {{ nextCourseInfo.ongoing ? '当前课程' : '下一节课' }}
+              </span>
+              <strong>{{ nextCourseInfo.course.name }}</strong>
+            </div>
+            <span class="today-next-meta">
+              {{ nextCourseInfo.dayLabel }} {{ nextCourseInfo.timeRange }}
+              <template v-if="nextCourseInfo.room"> · {{ nextCourseInfo.room }}</template>
+              <template v-else> · 未填教室</template>
+            </span>
+          </div>
+        </div>
+        <div v-else-if="actualWeek === null" class="today-next today-next-empty">
+          <span>{{ widgetWeekLabel }}</span>
+        </div>
+        <div class="today-footer-row">
+          <button
+            type="button"
+            class="today-widget-btn"
+            :disabled="widgetPinBusy"
+            @click="addWidgetShortcut"
+          >
+            {{ widgetPinBusy ? '正在打开添加确认…' : '＋ 添加桌面小组件' }}
+          </button>
+          <button
+            type="button"
+            class="week-pill"
+            :title="weekRangeText ? '跳转周次与校历（' + weekRangeText + '）' : '跳转周次与校历'"
+            aria-haspopup="dialog"
+            @click="openWeekJump"
+          >
+            <span class="week-pill-main">第 {{ viewWeek }} 周</span>
+            <span v-if="weekRangeText" class="week-pill-range">{{ weekRangeText }}</span>
+          </button>
+        </div>
+      </section>
 
       <div
         ref="pageViewportEl"
@@ -879,6 +1520,7 @@ onMounted(() => {
         ref="gridEl"
         class="grid"
         :class="weekMotion ? 'week-slide-' + weekMotion : ''"
+        :style="{ gridTemplateRows: weekRowTemplate }"
         @pointerdown="onGridPointerDown"
       >
         <div class="corner" />
@@ -892,19 +1534,28 @@ onMounted(() => {
           <span v-if="weekDateLabels[di]" class="day-date">{{ weekDateLabels[di] }}</span>
         </div>
 
-        <template v-for="(time, pi) in PERIODS" :key="'period-' + pi">
-          <div class="period" :style="{ gridColumn: 1, gridRow: pi + 2 }">
-            <span class="period-index">{{ pi + 1 }}</span>
-            <span class="period-time">{{ time }}</span>
+        <template v-for="group in weekRowLayout" :key="'week-group-' + group.key">
+          <div
+            class="group-label"
+            :style="{ gridColumn: '1 / -1', gridRow: group.labelRow }"
+          >
+            {{ group.label }}
+          </div>
+        </template>
+
+        <template v-for="slot in weekSlotRows" :key="'period-' + slot.period">
+          <div class="period" :style="{ gridColumn: 1, gridRow: slot.row }">
+            <span class="period-index">{{ slot.period }}</span>
+            <span class="period-time">{{ slot.start }}</span>
           </div>
           <button
             v-for="(_day, di) in DAYS"
-            :key="`cell-${pi}-${di}`"
+            :key="`cell-${slot.period}-${di}`"
             type="button"
             class="cell"
-            :aria-label="`${DAYS[di]}第 ${pi + 1} 节，添加课程`"
-            :style="{ gridColumn: di + 2, gridRow: pi + 2 }"
-            @click="openNew(di + 1, pi + 1)"
+            :aria-label="`${DAYS[di]}第 ${slot.period} 节，添加课程`"
+            :style="{ gridColumn: di + 2, gridRow: slot.row }"
+            @click="openNew(di + 1, slot.period)"
           />
         </template>
 
@@ -913,9 +1564,10 @@ onMounted(() => {
           :key="course.id"
           type="button"
           class="course"
+          :class="statusFor(course)"
           :style="{
             gridColumn: course.day + 1,
-            gridRow: `${course.start + 1} / span ${course.end - course.start + 1}`,
+            gridRow: weekCourseRow(course),
             background: course.color,
           }"
           @click="openEdit(course)"
@@ -923,6 +1575,9 @@ onMounted(() => {
           <strong>{{ course.name }}</strong>
           <span v-if="course.room">@{{ course.room }}</span>
           <span v-if="course.teacher">{{ course.teacher }}</span>
+          <span v-if="courseStatusLabel(course)" class="course-state">
+            {{ courseStatusLabel(course) }}
+          </span>
         </button>
       </main>
 
@@ -931,7 +1586,7 @@ onMounted(() => {
         class="daily"
         :class="weekMotion ? 'week-slide-' + weekMotion : ''"
         aria-label="每日课程"
-        @pointerdown="onPagePointerDown"
+        @pointerdown="onDailyPointerDown"
       >
         <div class="day-chips" role="tablist" aria-label="选择星期">
           <button
@@ -953,15 +1608,31 @@ onMounted(() => {
           </button>
         </div>
 
-        <div :key="selectedDay" class="day-content">
+        <div
+          :key="selectedDay"
+          class="day-content"
+          :class="dayMotion ? 'day-slide-' + dayMotion : ''"
+        >
           <div v-if="dailyCourses.length" class="day-schedule">
-            <div class="day-schedule-inner">
-              <template v-for="(time, pi) in PERIODS" :key="'day-period-' + pi">
-                <div class="day-time" :style="{ gridColumn: 1, gridRow: pi + 1 }">
-                  <span class="day-period-index">{{ pi + 1 }}</span>
-                  <span class="day-period-time">{{ time }}</span>
+            <div
+              class="day-schedule-inner"
+              :style="{ gridTemplateRows: dayRowTemplate }"
+            >
+              <template v-for="group in dayRowLayout" :key="'day-group-' + group.key">
+                <div
+                  class="group-label"
+                  :style="{ gridColumn: '1 / -1', gridRow: group.labelRow }"
+                >
+                  {{ group.label }}
                 </div>
-                <div class="day-slot" :style="{ gridColumn: 2, gridRow: pi + 1 }" />
+              </template>
+
+              <template v-for="slot in daySlotRows" :key="'day-period-' + slot.period">
+                <div class="day-time" :style="{ gridColumn: 1, gridRow: slot.row }">
+                  <span class="day-period-index">{{ slot.period }}</span>
+                  <span class="day-period-time">{{ slot.start }}</span>
+                </div>
+                <div class="day-slot" :style="{ gridColumn: 2, gridRow: slot.row }" />
               </template>
 
               <button
@@ -969,9 +1640,10 @@ onMounted(() => {
                 :key="course.id"
                 type="button"
                 class="day-course"
+                :class="statusFor(course)"
                 :style="{
                   gridColumn: 2,
-                  gridRow: `${course.start} / span ${course.end - course.start + 1}`,
+                  gridRow: dayCourseRow(course),
                   background: course.color,
                 }"
                 @click="openEdit(course)"
@@ -979,6 +1651,9 @@ onMounted(() => {
                 <strong>{{ course.name }}</strong>
                 <span v-if="course.room">@{{ course.room }}</span>
                 <span v-if="course.teacher">{{ course.teacher }}</span>
+                <span v-if="courseStatusLabel(course)" class="course-state">
+                  {{ courseStatusLabel(course) }}
+                </span>
               </button>
             </div>
           </div>
@@ -990,6 +1665,7 @@ onMounted(() => {
       <footer class="foot">
         <div class="foot-actions">
           <button type="button" class="pill" @click="openImport">导入课表</button>
+          <button type="button" class="pill" @click="openShare('share')">分享课表</button>
           <button type="button" class="pill" @click="openReminders">时间提醒</button>
           <button type="button" class="pill" @click="openAppearance">外观</button>
         </div>
@@ -1132,6 +1808,17 @@ onMounted(() => {
           使用学校统一身份认证读取本学期个人课表。密码只用于本次登录，不会保存在本机。
           导入会覆盖当前课表，没有固定时间的实践课会被跳过。
         </p>
+        <p class="hint import-share-hint">
+          已有同学分享的课表？
+          <button
+            type="button"
+            class="link-btn"
+            :disabled="importLoading"
+            @click="openShareFromImport"
+          >
+            用分享码导入（无需登录）
+          </button>
+        </p>
 
         <label class="field">
           <span>学号</span>
@@ -1156,6 +1843,20 @@ onMounted(() => {
           />
         </label>
 
+        <label class="field">
+          <span>开学第一周周一</span>
+          <input
+            v-model="importSemesterStart"
+            type="date"
+            aria-required="true"
+            :disabled="importLoading"
+            @change="normalizeImportSemesterStart"
+          />
+        </label>
+        <p class="hint">
+          用于计算教学周、日期和课程状态；如果选择的不是周一，会自动调整到该周周一。导入成功后会跳到当前周。
+        </p>
+
         <p v-if="importError" class="error">{{ importError }}</p>
 
         <div class="buttons">
@@ -1168,6 +1869,139 @@ onMounted(() => {
           </button>
         </div>
       </form>
+    </div>
+
+    <!-- 分享课表 / 分享码导入 -->
+    <div v-if="showShare" class="overlay" @click.self="closeShare">
+      <div class="editor" role="dialog" aria-modal="true" aria-label="分享课表">
+        <h2>分享课表</h2>
+        <div class="share-mode">
+          <div class="segmented" role="tablist" aria-label="分享课表方式">
+            <button
+              type="button"
+              class="seg-btn"
+              role="tab"
+              :class="{ active: shareMode === 'share' }"
+              :aria-selected="shareMode === 'share'"
+              @click="switchShareMode('share')"
+            >
+              分享给同学
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              role="tab"
+              :class="{ active: shareMode === 'import' }"
+              :aria-selected="shareMode === 'import'"
+              @click="switchShareMode('import')"
+            >
+              用分享码导入
+            </button>
+          </div>
+        </div>
+
+        <template v-if="shareMode === 'share'">
+          <p class="note">
+            把当前课表和开学第一周周一生成分享内容。同学复制后，在「用分享码导入」粘贴即可，
+            不需要登录教务系统。
+          </p>
+          <p v-if="!semesterStart && courses.length" class="hint">
+            尚未设置开学第一周周一，分享内容会标记为“未设置”，对方导入时需要自行选择。
+          </p>
+          <template v-if="courses.length">
+            <label class="field">
+              <span>分享内容</span>
+              <textarea
+                class="share-text"
+                :value="shareTextValue"
+                rows="7"
+                readonly
+                spellcheck="false"
+                @focus="selectShareText"
+              ></textarea>
+            </label>
+            <p class="hint">
+              分享内容只包含课程信息和开学第一周周一，不包含学号、密码。点击「系统分享」会打开手机分享面板。
+            </p>
+            <p v-if="shareError" class="error">{{ shareError }}</p>
+          </template>
+          <p v-else class="note">当前还没有可分享的课程。</p>
+          <div class="buttons share-buttons">
+            <span class="spacer" />
+            <button type="button" class="btn" @click="closeShare">关闭</button>
+            <button
+              type="button"
+              class="btn primary"
+              :disabled="!courses.length || shareBusy"
+              @click="shareCurrentTimetable"
+            >
+              {{ shareBusy ? '正在打开…' : '系统分享' }}
+            </button>
+          </div>
+        </template>
+
+        <template v-else>
+          <p class="note">
+            粘贴同学发来的整段分享内容，解析后可以预览课程数量并确认开学第一周周一；导入会覆盖当前课表。
+          </p>
+          <label class="field">
+            <span>分享内容 / 分享码</span>
+            <textarea
+              v-model="shareImportInput"
+              class="share-text"
+              rows="5"
+              placeholder="粘贴 A 分享的整段内容"
+              spellcheck="false"
+              @input="onShareImportInput"
+            ></textarea>
+          </label>
+          <p v-if="shareImportError" class="error">{{ shareImportError }}</p>
+          <template v-if="shareImportPreview">
+            <div class="share-summary">
+              <strong>已解析 {{ shareImportPreview.courses.length }} 门课程</strong>
+              <span>
+                {{
+                  shareImportPreview.semesterStart
+                    ? '分享码已包含开学第一周周一，请确认或修改'
+                    : '分享码未包含开学第一周周一，请选择'
+                }}
+              </span>
+            </div>
+            <label class="field">
+              <span>开学第一周周一</span>
+              <input
+                v-model="shareImportStart"
+                type="date"
+                aria-required="true"
+                @change="normalizeShareImportStart"
+              />
+            </label>
+            <p class="hint">
+              如果不是周一，会自动调整到该周周一；导入会覆盖当前课表<template v-if="courses.length">（当前 {{ courses.length }} 门）</template>。
+            </p>
+          </template>
+          <div class="buttons share-buttons">
+            <span class="spacer" />
+            <button type="button" class="btn" @click="closeShare">取消</button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="!shareImportInput.trim()"
+              @click="parseShareImport"
+            >
+              解析分享码
+            </button>
+            <button
+              v-if="shareImportPreview"
+              type="button"
+              class="btn primary"
+              @click="confirmShareImport"
+            >
+              导入并覆盖
+            </button>
+          </div>
+        </template>
+      </div>
     </div>
 
     <!-- 跳转周次 -->
@@ -1263,7 +2097,83 @@ onMounted(() => {
             accept="image/*"
             @change="onWallpaperChange"
           />
-          <p class="hint">图片会铺满整个应用，只在本机压缩保存，不会上传。</p>
+          <p class="hint">图片只在本机压缩保存，不会上传；优先使用 WebP 以保留更多细节。</p>
+        </section>
+
+        <section v-if="wallpaper" class="appearance-section">
+          <h3>壁纸显示</h3>
+          <div class="display-row">
+            <span class="display-label">显示方式</span>
+            <div class="segmented" role="group" aria-label="壁纸显示方式">
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: wallpaperFit === 'cover' }"
+                :aria-pressed="wallpaperFit === 'cover'"
+                @click="setWallpaperFit('cover')"
+              >
+                铺满屏幕
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: wallpaperFit === 'contain' }"
+                :aria-pressed="wallpaperFit === 'contain'"
+                @click="setWallpaperFit('contain')"
+              >
+                完整显示
+              </button>
+            </div>
+          </div>
+          <div class="display-row">
+            <span class="display-label">画面焦点</span>
+            <div class="segmented" role="group" aria-label="壁纸画面焦点">
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: wallpaperFocus === 'top' }"
+                :aria-pressed="wallpaperFocus === 'top'"
+                @click="setWallpaperFocus('top')"
+              >
+                顶部
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: wallpaperFocus === 'center' }"
+                :aria-pressed="wallpaperFocus === 'center'"
+                @click="setWallpaperFocus('center')"
+              >
+                居中
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: wallpaperFocus === 'bottom' }"
+                :aria-pressed="wallpaperFocus === 'bottom'"
+                @click="setWallpaperFocus('bottom')"
+              >
+                底部
+              </button>
+            </div>
+          </div>
+          <div class="veil-row">
+            <div class="veil-head">
+              <span>壁纸淡化</span>
+              <strong>{{ wallpaperVeil }}%</strong>
+            </div>
+            <input
+              class="range"
+              type="range"
+              min="0"
+              max="60"
+              step="5"
+              :value="wallpaperVeil"
+              aria-label="壁纸淡化程度"
+              @input="onWallpaperVeilInput"
+            />
+          </div>
+          <p class="hint">“完整显示”会用同一张壁纸的模糊背景填满两侧；淡化值越高，壁纸越淡、文字越清楚。</p>
         </section>
 
         <section class="appearance-section">
@@ -1310,6 +2220,36 @@ onMounted(() => {
               />
               <span>自定义</span>
             </label>
+          </div>
+        </section>
+
+        <section class="appearance-section">
+          <h3>关于</h3>
+          <div class="about-card">
+            <div class="about-head">
+              <strong>ClassUp</strong>
+              <span class="about-version">v{{ appVersion }}</span>
+            </div>
+            <p class="hint">作者：{{ authorName }}</p>
+            <p v-if="authorEmail" class="hint">邮箱：{{ authorEmail }}</p>
+            <div class="about-links">
+              <a
+                class="btn small"
+                :href="repoUrl"
+                :target="repoLinkTarget"
+                :rel="repoLinkTarget ? 'noopener noreferrer' : undefined"
+              >
+                GitHub 仓库
+              </a>
+              <a
+                v-if="authorEmail"
+                class="btn small"
+                :href="`mailto:${authorEmail}`"
+              >
+                联系作者
+              </a>
+            </div>
+            <p class="hint about-copy">© 2026 ClassUp · 仅供学习交流</p>
           </div>
         </section>
 
@@ -1407,17 +2347,44 @@ onMounted(() => {
   position: fixed;
   inset: 0;
   z-index: 0;
-  background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
+  overflow: hidden;
+  background: #eef1f6;
   pointer-events: none;
+}
+
+.wallpaper-image,
+.wallpaper-fill {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: var(--wallpaper-focus, center center);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.wallpaper-contain .wallpaper-image {
+  object-fit: contain;
+}
+
+.wallpaper-fill {
+  filter: blur(28px) brightness(0.78) saturate(1.15);
+  transform: scale(1.12);
 }
 
 .wallpaper::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(245, 246, 248, 0.32), rgba(245, 246, 248, 0.16));
+  background: linear-gradient(
+    180deg,
+    rgba(245, 246, 248, var(--wallpaper-veil, 0.24)),
+    rgba(245, 246, 248, calc(var(--wallpaper-veil, 0.24) * 0.55))
+  );
 }
 
 .shell {
@@ -1432,15 +2399,151 @@ onMounted(() => {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
-.topbar {
+.today-panel {
+  flex: none;
+  margin: 8px 8px 8px;
+  padding: 9px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+}
+
+.today-meter-head {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 10px 16px 8px;
-  touch-action: pan-y;
-  -webkit-user-select: none;
-  user-select: none;
+}
+
+.today-meter-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.today-meter-title strong {
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.today-meter-title span {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.today-meter-count {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.today-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: #e8ecf2;
+  overflow: hidden;
+}
+
+.today-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--brand);
+  transition: width 0.35s ease;
+}
+
+.today-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.today-next-info {
+  flex: 1 1 150px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.today-next-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.today-tag {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.today-next-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.today-next-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.today-next-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.today-widget-btn {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px dashed var(--brand-border);
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.today-widget-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.today-footer-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .page-tabs {
@@ -1504,12 +2607,16 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1;
   color: var(--brand);
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
+  background: transparent;
+  border: 1px solid transparent;
   padding: 8px 12px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.week-pill:active {
+  opacity: 0.65;
 }
 
 .week-pill-main {
@@ -1554,6 +2661,27 @@ onMounted(() => {
 .grid.swiping,
 .page-viewport.swiping {
   transition: none !important;
+}
+
+.group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.group-label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  border-radius: 1px;
+  background: var(--line);
 }
 
 .corner,
@@ -1724,6 +2852,14 @@ onMounted(() => {
   animation: day-in 220ms ease-out;
 }
 
+.day-content.day-slide-next {
+  animation: page-slide-next 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.day-content.day-slide-prev {
+  animation: page-slide-prev 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
 .day-schedule {
   flex: 1;
   min-height: 0;
@@ -1891,7 +3027,8 @@ onMounted(() => {
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   width: 100%;
   min-width: 0;
   font: inherit;
@@ -1904,9 +3041,65 @@ onMounted(() => {
 }
 
 .field input:focus,
-.field select:focus {
+.field select:focus,
+.field textarea:focus {
   outline: 2px solid var(--brand-ring);
   border-color: var(--brand);
+}
+
+.share-mode {
+  display: flex;
+}
+
+.share-text {
+  font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace !important;
+  font-size: 11px !important;
+  line-height: 1.5;
+  word-break: break-all;
+  background: #fafbfc !important;
+  resize: vertical;
+}
+
+.share-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f7f8fa;
+  font-size: 12px;
+}
+
+.share-summary strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.share-summary span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.share-buttons {
+  flex-wrap: wrap;
+}
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .row {
@@ -2011,6 +3204,9 @@ onMounted(() => {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: inherit;
   font-size: 14px;
   padding: 8px 14px;
@@ -2019,6 +3215,7 @@ onMounted(() => {
   background: #fff;
   color: var(--text);
   cursor: pointer;
+  text-decoration: none;
 }
 
 .btn.primary {
@@ -2138,6 +3335,124 @@ onMounted(() => {
   border-top: 1px solid var(--line);
 }
 
+.display-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.display-label {
+  flex: none;
+  min-width: 56px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.segmented {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f2f4f7;
+}
+
+.seg-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.seg-btn.active {
+  background: var(--brand);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.veil-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.veil-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.veil-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.range {
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.about-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fafbfc;
+}
+
+.about-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.about-head strong {
+  font-size: 16px;
+  color: var(--text);
+}
+
+.about-version {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.about-links .btn:active {
+  opacity: 0.75;
+}
+
+.about-copy {
+  opacity: 0.82;
+}
+
 .setting-row {
   display: flex;
   align-items: center;
@@ -2198,7 +3513,7 @@ onMounted(() => {
   border: 1px solid var(--line);
   background-color: #eef1f6;
   background-size: cover;
-  background-position: center;
+  background-position: var(--wallpaper-focus, center);
 }
 
 .toast {
@@ -2258,7 +3573,6 @@ onMounted(() => {
   color: var(--brand);
 }
 
-.has-wallpaper .week-pill,
 .has-wallpaper .pill {
   background: rgba(255, 255, 255, 0.58);
   border-color: rgba(255, 255, 255, 0.55);
@@ -2280,9 +3594,43 @@ onMounted(() => {
   background: rgba(255, 255, 255, 0.7);
 }
 
+.has-wallpaper .segmented {
+  background: rgba(255, 255, 255, 0.48);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.has-wallpaper .seg-btn {
+  color: #4d5565;
+}
+
+.has-wallpaper .seg-btn.active {
+  color: #fff;
+}
+
+.has-wallpaper .about-card {
+  background: rgba(255, 255, 255, 0.4);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.has-wallpaper .today-panel {
+  background: rgba(255, 255, 255, 0.52);
+}
+
+.has-wallpaper .today-track {
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.has-wallpaper .group-label::after {
+  background: rgba(255, 255, 255, 0.55);
+}
+
 /* ---------- 液态玻璃（Liquid Glass） ---------- */
 .liquid-glass .wallpaper::after {
-  background: linear-gradient(180deg, rgba(245, 246, 248, 0.14), rgba(245, 246, 248, 0.04));
+  background: linear-gradient(
+    180deg,
+    rgba(245, 246, 248, calc(var(--wallpaper-veil, 0.24) * 0.65)),
+    rgba(245, 246, 248, calc(var(--wallpaper-veil, 0.24) * 0.25))
+  );
 }
 
 .liquid-glass .grid,
@@ -2348,7 +3696,6 @@ onMounted(() => {
   color: var(--brand);
 }
 
-.liquid-glass .week-pill,
 .liquid-glass .pill {
   background: rgba(255, 255, 255, 0.4);
   border-color: rgba(255, 255, 255, 0.6);
@@ -2408,6 +3755,82 @@ onMounted(() => {
 
 .liquid-glass .switch.on {
   background: var(--brand);
+}
+
+.liquid-glass .segmented {
+  background: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.liquid-glass .seg-btn {
+  color: #374151;
+}
+
+.liquid-glass .seg-btn.active {
+  color: #fff;
+}
+
+.liquid-glass .about-card {
+  background: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.liquid-glass .today-panel {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.46),
+    rgba(255, 255, 255, 0.2) 46%,
+    rgba(255, 255, 255, 0.34)
+  );
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 10px 28px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+.liquid-glass .today-track {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.liquid-glass .group-label::after {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+/* ---------- 课程状态：已结束置灰、进行中高亮 ---------- */
+.course-state {
+  margin-top: auto;
+  align-self: flex-start;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.day-course .course-state {
+  margin-top: 2px;
+  font-size: 10px;
+}
+
+.course.ended,
+.day-course.ended {
+  filter: grayscale(1);
+  opacity: 0.58;
+}
+
+.course.ended strong,
+.day-course.ended strong {
+  text-decoration: line-through;
+}
+
+.course.ongoing,
+.day-course.ongoing {
+  z-index: 2;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 4px var(--brand),
+    0 8px 20px rgba(15, 23, 42, 0.18);
 }
 
 @keyframes day-in {

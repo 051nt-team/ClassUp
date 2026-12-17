@@ -16,6 +16,20 @@ export const PERIODS = [
   '19:55',
 ];
 
+/** 各节次结束时间（与 PERIODS 一一对应，如学校作息不同可在这里调整） */
+export const PERIOD_ENDS = [
+  '08:45',
+  '09:40',
+  '10:45',
+  '11:40',
+  '14:45',
+  '15:40',
+  '16:45',
+  '17:40',
+  '19:45',
+  '20:40',
+];
+
 /** 示例数据，后续替换为本地存储 */
 export const SAMPLE_COURSES: Course[] = [
   { id: '1', name: '高等数学', teacher: '张老师', room: '教1-201', color: '#4f8cff', day: 1, start: 1, end: 2 },

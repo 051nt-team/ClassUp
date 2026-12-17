@@ -1,67 +1,119 @@
 # ClassUp
 
-一个轻量的 Android 课程表应用：从西安邮电大学教务系统导入本学期课表，按周查看和编辑，支持设置开学第一周周一来显示日期和当前周，提供竖版每日课程时间轴、自定义壁纸与主题色、液态玻璃外观，以及本地时间提醒。
+一个轻量的 Android 课程表应用：从西安邮电大学教务系统导入本学期课表，按周查看和编辑，支持设置开学第一周周一来显示日期和当前周，提供今日课程时长进度与课程状态、课表分享码（同学之间无需重复登录）、4×2 桌面小组件、上午/下午/晚间分组、竖版每日课程时间轴、自定义壁纸与主题色、液态玻璃外观，以及本地时间提醒。
 
 > 本项目与西安邮电大学官方无关。教务导入仅用于个人学习用途，请遵守学校相关规定。
+
+## 作者
+
+- **作者**：suiya111
+- **邮箱**：2391518106@qq.com
+- **GitHub**：[051nt-team/ClassUp](https://github.com/051nt-team/ClassUp)
 
 ## 功能
 
 - **周课表**
-  - 可设置「开学第一周周一」：表头和顶部显示日期，周次面板标出当前周，并可一键「回到本周」
+  - 可设置「开学第一周周一」：表头显示日期，周次面板标出当前周，并可一键「回到本周」
+  - 每次重新打开 App 或从后台回到前台，会自动进入当前教学周；未设置校历或不在教学周内时保留上次查看的周次
   - 第 1–30 周，左右滑动课表可切换周次
-  - 点击顶部「第 N 周」打开周次跳转与校历设置面板
+  - 点击今日进度面板底部的「第 N 周」打开周次跳转与校历设置面板
   - 支持单双周、非连续周次，例如 `1-18`、`1-17单`、`2-18双`、`1-8,10-16`
 - **每日课程**
-  - 底部通栏页签切换到第二页；在底部页签、顶部区域或每日课程内容上左右滑动也可切页
+  - 底部通栏页签切换到第二页；在底部页签上左右滑动也可切页
+  - 每日课程内左右滑动切换周几，支持循环（周一 ↔ 周日），也可点击星期标签切换
   - 选择星期，按节次竖向排布当天课程，时间、课程块按节次自动对齐
 - **课程编辑**
   - 点空白格添加，点课程编辑或删除
   - 冲突检测、老师、教室、自定义颜色（预设色盘 + 自定义颜色）
 - **教务课表导入（仅 Android App 内）**
   - 输入学号和密码，通过学校统一身份认证读取本学期个人课表
+  - 导入弹窗会提示并校验「开学第一周周一」；未填写时会阻止导入，选择非周一会自动归一到所在周的周一
+  - 导入成功后会保存开学第一周周一并跳到当前周；导入弹窗中也提供「用分享码导入（无需登录）」入口
   - 导入前确认覆盖当前课表；没有固定时间的实践课会被跳过
   - 密码只用于本次登录，不保存
+- **课表分享（A 分享，B 无需登录）**
+  - 底部「分享课表」把当前课表与开学第一周周一生成一段分享内容，内容包含课程名、老师、教室、颜色、星期、节次、周次和第一周周一
+  - 点「系统分享」调用手机系统分享面板，可发给微信、QQ、备忘录等；A 也可以手动复制分享内容
+  - B 在「分享课表 → 用分享码导入」中粘贴整段内容，解析后确认第一周周一即可导入，**无需登录教务系统**
+  - 导入分享码同样会校验课程字段、节次、周次和数量；导入前会预览课程数并确认覆盖当前课表
+  - 分享内容会经过 Base64URL 编码，但**没有加密**，只包含课表信息，不包含学号、密码
 - **时间提醒**
   - 一次性、每天、每周
   - 本地通知，按手机本地时间触发
   - 每天/每周提醒在整分钟触发，不受添加时刻的秒数影响
+- **今日进度与课程状态**
+  - 顶部进度条按「今天课程总时长」计算：已上课程时长 / 今日课程总时长，并显示已上/总分钟数与今天已上/总课程数
+  - 已结束的课程计入完整时长，进行中的课程只计入已经过去的分钟，未开始的课程计 0；课间和没有课的时间不推进进度
+  - 已结束课程置灰、降低透明度、课程名加删除线并显示「已结束」
+  - 进行中课程高亮描边，显示「进行中 · 剩 N 分」
+  - 未开始课程保持正常高对比度
+  - 今天的课全部结束后，不再显示「当前课程 / 下一节课」区域，也不显示明天的课
+  - 页面每分钟对齐时钟刷新一次，课程开始/结束、日期和下一节课会自动更新
+  - 今天之前上过的课全部置灰：设置开学第一周周一时按实际日期判断，因此更早的星期和历史周的课程都会变成「已结束」；未来周的课程不会置灰
+  - 未设置开学第一周周一时无法知道实际日期，会按星期和当前时间兜底判断（早于今天的星期视为已结束）
+- **上午 / 下午 / 晚间分组**
+  - 上午课程：12:00 前结束的节次；下午课程：12:00 后开始的节次；晚间课程：18:00 后开始的节次（默认第 9–10 节）
+  - 周课表、每日课程和桌面小组件都按分组展示，课程状态在各自分组内独立生效
+  - 默认节次时间见 `src/sample.ts` 的 `PERIODS` / `PERIOD_ENDS`，如学校作息不同可直接调整
+- **桌面小组件（4×2）**
+  - Android 原生 `AppWidgetProvider` + `RemoteViews`，白底圆角卡片
+  - 顶部：周几、日期、教学周、今日剩余未上课程数；已上/总课程数与今日课程时长进度
+  - 主体：当天未上课程（最多显示前两门，带上午/下午/晚间标签、课程名、时间段、教室）；已结束课程只计入进度，不展示在列表
+  - 点击小组件打开 App；文字超出使用 `ellipsize="end"`
+  - 前端通过 `ScheduleWidget` 自定义 Capacitor 插件写入当天摘要 JSON 与进度百分比到 `SharedPreferences`，并触发 `AppWidgetManager` 刷新
+  - 「今日进度」面板提供「＋ 添加桌面小组件」快捷按钮，通过 `requestPinAppWidget` 弹出系统添加确认框；系统桌面不支持时提示手动添加
+  - 周次显示位于「今日进度」面板下方、「＋ 添加桌面小组件」右侧；去掉可见边框/背景，但保留原点击范围
 - **外观**
   - 自定义壁纸：选择图片后在本机压缩保存，不上传；壁纸会铺满并透出到周课表、每日课程、底栏和弹窗
+  - 壁纸显示：支持「铺满屏幕 / 完整显示」、画面焦点（顶部 / 居中 / 底部）和 0–60% 的壁纸淡化；完整显示时用同图模糊背景填满两侧
+  - 壁纸画质：优先使用 WebP 压缩，最长边提升到 2560px；大图会自动逐级降质/缩放以适配本地存储
   - 液态玻璃：可在「外观」中开关磨砂玻璃效果；关闭时也保留壁纸和半透明面板
   - 主题色盘：预设色 + 自定义颜色
+  - 关于：在「外观」底部展示应用版本、作者、邮箱和 GitHub 仓库
 - **动效与手势反馈**
   - 周课表左右滑动切周次，带动画过渡并跟随手指位移
+  - 每日课程左右滑动切换周几，支持循环，切换时带横向滑入动画
   - 底部页签左右滑动切页，页签指示条随之滑动
   - 按钮、课程格、星期、色盘等点击有水波纹和按压缩放反馈
   - 弹窗、每日课程切换、周次/页面切换均有过渡动画
 - **本地数据**
-  - 课程、上次查看的周次、开学第一周周一、主题色、壁纸、液态玻璃开关、提醒全部保存在本机 `localStorage`
+  - 课程、上次查看的周次、开学第一周周一、壁纸显示设置、主题色、壁纸、液态玻璃开关、提醒全部保存在本机 `localStorage`
   - 无后端、无账号体系、无统计上报
 
 ## 操作方式
 
 | 操作 | 位置 |
 |---|---|
-| 切换周课表 / 每日课程 | 底部通栏页签，或在底部页签 / 顶部区域 / 每日课程内容左右滑动 |
+| 切换周课表 / 每日课程 | 底部通栏页签，或在底部页签上左右滑动 |
 | 切换周次 | 在周课表区域左右滑动 |
-| 跳转周次 / 设置开学第一周周一 | 点击顶部「第 N 周」，在弹窗下方选择开学第一周周一 |
+| 切换周几 | 在每日课程内容内左右滑动（循环切换），或点击星期标签 |
+| 跳转周次 / 设置开学第一周周一 | 点击今日进度面板底部、添加小组件右侧的「第 N 周」，在弹窗下方选择开学第一周周一 |
 | 回到当前周 | 设置开学日期后，在周次弹窗点击「回到本周」 |
+| 自动回到当前周 | 重新打开 App 或从后台回到前台时自动进入当前周（需已设置开学第一周周一并处于教学周内） |
+| 查看今日进度 / 当前或下一节课 | 顶部「今日进度」面板 |
 | 添加课程 | 点课表空白格 |
 | 编辑 / 删除课程 | 点已有课程 |
-| 导入课表 | 底部「导入课表」 |
+| 导入课表 | 底部「导入课表」，需要填写或确认开学第一周周一 |
+| 分享课表 / 导入分享码 | 底部「分享课表」；或在「导入课表」中点击「用分享码导入」 |
 | 时间提醒 | 底部「时间提醒」 |
-| 壁纸、液态玻璃与主题色 | 底部「外观」 |
+| 壁纸、壁纸显示设置、液态玻璃与主题色 | 底部「外观」 |
+| 查看作者信息 | 底部「外观」→ 最下方「关于」 |
+| 添加桌面小组件 | 顶部「今日进度」面板 →「＋ 添加桌面小组件」；或长按桌面 → Widgets / 小组件 → 搜索「ClassUp」→ 添加「ClassUp 今日课程」 |
 
 设置开学日期时，如果选择的不是周一，会自动调整到该日期所在周的周一。未设置开学日期时，不显示具体日期，也不标记当前周。
 
-浏览器 `npm run dev` 预览时，导入课表和提醒会提示需要在 Android App 内使用。
+浏览器 `npm run dev` 预览时，教务导入、系统分享和桌面小组件会提示需要在 Android App 内使用；课表分享码仍可在浏览器中手动复制、解析和导入，课程时长进度、分组、状态样式和自动回到当前周也可以直接验证。
 
 ## 技术栈
 
 - Vue 3 + TypeScript + Vite
 - Capacitor（Android）
 - `@capacitor/local-notifications`（本地通知）
-- 原生 Java 插件：[JwxtImportPlugin.java](android/app/src/main/java/com/classup/app/JwxtImportPlugin.java)
+- 原生 Java 插件：
+  - [JwxtImportPlugin.java](android/app/src/main/java/com/classup/app/JwxtImportPlugin.java)（教务登录与课表拉取）
+  - [ScheduleWidgetPlugin.java](android/app/src/main/java/com/classup/app/ScheduleWidgetPlugin.java)（小组件数据写入与刷新）
+  - [ScheduleWidgetProvider.java](android/app/src/main/java/com/classup/app/ScheduleWidgetProvider.java)（AppWidgetProvider / RemoteViews）
+  - [ShareTimetablePlugin.java](android/app/src/main/java/com/classup/app/ShareTimetablePlugin.java)（调用系统分享面板发送课表分享码）
 - 无 UI 库、无路由、无状态库，保持最小依赖
 
 ## 本地运行	
@@ -74,6 +126,14 @@ npm run sync     # 构建并同步网页到 android/
 npm run android  # 构建、同步并打开 Android Studio
 npm run icons    # 根据 src/assets/logo.svg 生成安卓图标
 ```
+
+如果是从其他机器拉取代码或新增了 Capacitor 插件，建议再执行一次：
+
+```powershell
+npx cap sync android
+```
+
+它会重新生成 Android 的插件注册、`capacitor.build.gradle` 以及 web 资源；仓库里已带有 `android/` 工程时，这一步不可省略。
 
 ### 构建 Android 调试包
 
@@ -103,17 +163,34 @@ cd android
 android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-正式发布前请：
+### 构建签名发布包
 
-- 把 `capacitor.config.ts` 中的 `appId` 和 `appName` 换成自己的
-- 创建自己的 release keystore 并配置签名（keystore 不要提交到 Git）
-- 测试 release 包
+当前版本：`1.1.0`（`versionCode 2`）。正式发布前请确认 `capacitor.config.ts` 中的 `appId`、`appName` 和 `android/app/build.gradle` 中的 `applicationId` 已最终确定，发布后不要再改 `applicationId`。
+
+1.1 版本的完整发布清单、签名命令、升级验证、GitHub Release 步骤和发布说明草稿见 [docs/RELEASE-1.1.md](docs/RELEASE-1.1.md)。上一公开版本为 `1.0.0`（`versionCode 1`），当前 `1.1.0`（`versionCode 2`）可直接作为升级版本；如果此前已经对外分发过 1.1.0 签名包，请先提升版本号再发布。
+
+1. 创建并妥善保存 release keystore（不要提交到 Git，也不要放进项目目录）。
+2. 在 Android Studio 中执行 `Build → Generate Signed App Bundle or APK → APK → release`，选择自己的 keystore；生成后把文件改名为 `ClassUp-v1.1.0.apk`。
+3. 或使用自己的 keystore 通过 `apksigner` 签名；签名后可用以下命令验证：
+
+   ```powershell
+   apksigner verify --verbose --print-certs ClassUp-v1.1.0.apk
+   ```
+
+4. 把签名包上传到 GitHub Releases 或其他分发渠道，**不要把 APK/AAB 提交到 Git**。
+
+签名包通常输出在 `android/app/release/app-release.apk`；该目录（包括 `mapping.txt`、`output-metadata.json` 和 APK）已被 `.gitignore` 忽略。`mapping.txt` 建议自己备份，用于分析 release 崩溃堆栈，但不要公开上传。
 
 ## 目录结构
 
 ```
 src/
-  App.vue       主页面：周课表、每日课程、弹窗、手势
+  App.vue       主页面：周课表、每日课程、今日进度、当前课程、弹窗、手势
+  room.ts       教室号提取（面板与小组件展示用）：去掉校区前缀、空白和“教室”后缀
+  schedule.ts   节次/分组、上午下午晚间、课程状态、课程时长进度、小组件摘要生成
+  widget.ts     ScheduleWidget 插件注册与前端同步封装
+  share-code.ts 分享码生成/解析、字段校验（纯函数）
+  share.ts      分享码导出 + ShareTimetable 插件封装
   colors.ts     色盘与颜色工具
   semester.ts   开学第一周周一、当前周与日期计算
   storage.ts    localStorage：课程、设置、壁纸
@@ -127,12 +204,21 @@ src/
   styles.css    全局样式
 android/        Capacitor Android 工程
   app/src/main/java/com/classup/app/JwxtImportPlugin.java  原生教务登录与课表拉取
+  app/src/main/java/com/classup/app/ScheduleWidgetPlugin.java  小组件数据写入插件
+  app/src/main/java/com/classup/app/ScheduleWidgetProvider.java  AppWidgetProvider
+  app/src/main/java/com/classup/app/ShareTimetablePlugin.java  系统分享面板插件
+  app/src/main/res/layout/widget_schedule.xml  4×2 小组件布局（LinearLayout/TextView/ProgressBar）
+  app/src/main/res/xml/schedule_widget_info.xml  AppWidget 元数据
+  app/src/main/res/drawable/widget_background.xml  圆角白卡片背景
+  app/src/main/res/drawable/widget_progress.xml    ProgressBar 进度条样式
+  app/src/main/res/drawable/widget_group_bg.xml    上午/下午/晚间标签背景
 scripts/gen-icons.mjs  从 logo 生成 Android 图标
+docs/RELEASE-1.1.md   1.1 版本发布指南、签名与验收清单
 capacitor.config.ts    Capacitor 配置
 vite.config.ts         Vite 配置
 ```
 
-`dist/`、`node_modules/`、`android/app/build/`、`android/local.properties`、`android/app/src/main/assets/public/` 等均为生成文件，已被 `.gitignore` 忽略。
+`dist/`、`node_modules/`、`android/app/build/`、`android/app/release/`、`android/local.properties`、`android/app/src/main/assets/public/` 等均为生成文件，已被 `.gitignore` 忽略。
 
 ## 教务导入实现说明
 
@@ -147,12 +233,71 @@ vite.config.ts         Vite 配置
 
 实现基于 2026-12 的实际抓取。学校系统升级后接口路径或登录方式可能变化，届时需要更新插件。
 
+导入弹窗中的「开学第一周周一」用于计算教学周、日期和“已结束”状态。导入成功后会把该日期保存到设置，并跳到当前周；如果日期不在周一，会先归一到该日期所在周的周一。导入弹窗中的「用分享码导入（无需登录）」可直接切到分享码导入，不需要教务账号。
+
+## 课表分享与分享码导入
+
+**A 分享给 B 的流程**
+
+1. A 打开底部「分享课表」，默认在「分享给同学」页签，页面会生成包含当前课表与开学第一周周一的分享内容。
+2. A 点击「系统分享」调起 Android 系统分享面板，发送到微信/QQ/备忘录等；也可以长按/全选 readonly 文本框手动复制整段内容。
+3. B 打开 ClassUp →「分享课表」→「用分享码导入」（或从「导入课表」里的「用分享码导入（无需登录）」进入）。
+4. B 粘贴整段分享内容 →「解析分享码」→ 确认或选择「开学第一周周一」→「导入并覆盖」。
+5. B 无需登录教务系统，也不会使用或保存任何学号、密码；导入成功后会跳到当前周。
+
+**分享码格式与校验**
+
+- 分享码前缀为 `CLASSUP-SHARE-V1.`，正文是 UTF-8 JSON 的 Base64URL 编码；单条分享码可直接放在一段说明文字中，解析时会自动提取。
+- 分享载荷包含：`app=ClassUp`、版本 `v=1`、导出时间、`semesterStart`（无则为 `null`）和课程数组；课程字段包括名称、老师、教室、颜色、星期、起始/结束节次、周次。
+- 解析时会校验版本、课程数量（最多 200 门）、第一周周一、星期（1–7）、节次（1–10 且起 ≤ 止）、周次（1–30）、课程名长度等；异常会给出中文错误提示，不会改动现有课表。
+- 分享内容不加密（Base64URL 只是编码），任何拿到分享码的人都可以导入；不要通过不可信渠道公开自己的课表。分享内容不包含学号、密码、提醒、壁纸或主题设置。
+- 原生分享由 [ShareTimetablePlugin.java](android/app/src/main/java/com/classup/app/ShareTimetablePlugin.java) 调用 `Intent.ACTION_SEND` 系统分享面板完成；浏览器预览里会尝试 `navigator.share`，不支持时可在文本框手动复制。
+
+## 桌面小组件与数据同步
+
+**文件位置**
+
+- `android/app/src/main/java/com/classup/app/ScheduleWidgetPlugin.java`：Capacitor 插件，接收 `payload`（当天未上课程摘要 JSON）和 `progress`（百分比），写入 `SharedPreferences`（`classup_schedule_widget`）并刷新小组件；同时提供 `requestPinWidget`，供 App 内一键请求把小组件固定到桌面。
+- `android/app/src/main/java/com/classup/app/ScheduleWidgetProvider.java`：读取 SharedPreferences，用 `RemoteViews` 渲染小组件；点击整体通过 `PendingIntent` 打开 `MainActivity`。
+- `android/app/src/main/res/layout/widget_schedule.xml`：4×2 布局，只使用 `LinearLayout`、`TextView`、`ProgressBar`；文本均 `ellipsize="end"`。
+- `android/app/src/main/res/xml/schedule_widget_info.xml`：4×2 元数据（`minWidth=250dp`、`minHeight=110dp`、`updatePeriodMillis=1800000`）。
+- `android/app/src/main/res/drawable/widget_background.xml`：白色圆角卡片 + 细边框。
+- `android/app/src/main/res/drawable/widget_progress.xml`、`widget_group_bg.xml`：进度条和上午/下午/晚间标签背景。
+- `android/app/src/main/AndroidManifest.xml`：`ScheduleWidgetProvider` 的 `APPWIDGET_UPDATE` Receiver 注册。
+- `MainActivity.java`：注册 `ScheduleWidgetPlugin` 和 `ShareTimetablePlugin`。
+- `src/widget.ts`：前端 `ScheduleWidget` 插件封装；`src/schedule.ts` 生成摘要和进度。
+
+**运行步骤**
+
+1. 安装依赖并同步原生工程：
+
+   ```powershell
+   npm install
+   npx cap sync android
+   ```
+
+2. 用 Android Studio 打开 `android/` 并安装到手机/模拟器（或 `npm run sync` 后 `.\gradlew.bat assembleDebug`）。
+3. 打开 ClassUp App 一次，让前端将当天摘要写入小组件（App 在前台时每分钟同步一次；在后台存活时定时器通常也会继续，但可能被系统节流；回到前台时会立即刷新）。
+4. 在「今日进度」面板点「＋ 添加桌面小组件」：Android 8.0+ 且桌面支持时，会弹出系统添加确认框；如果桌面不支持，会提示改用长按桌面 → Widgets / 小组件 → 搜索 `ClassUp` → 添加「ClassUp 今日课程」。
+5. 添加后若数据为空，重新打开一次 App 即可；小组件数据在 App 完全退出后保留最后一次同步结果。
+
+**分组与状态规则**
+
+- 默认节次：上午第 1–4 节（08:00–11:40）、下午第 5–8 节（14:00–17:40）、晚间第 9–10 节（19:00–20:40）。如需调整，修改 `src/sample.ts` 的 `PERIODS` 和 `PERIOD_ENDS`，分组会自动按“12:00 前结束 / 12:00 后开始 / 18:00 后开始”重新计算。
+- 课程状态按实际日期判断：今天之前（包括更早的星期和更早的周）全部为「已结束」并置灰；未来周的课程保持正常。未设置开学日期时，按星期和当前时间兜底判断。
+- 今日课程时长进度 = 已上课程分钟数 / 今日课程总分钟数；课间和没有课的时间不计入，进行中的课程只计入已经过去的分钟；小组件始终使用实际当前周，未设置校历时退回当前查看的周。
+- 小组件只显示未结束课程，已结束课程只计入 `已上/总` 数字；摘要中的课程顺序为按时间排序的前两门。
+- 「今日剩余 N 节」按未结束课程统计，包含正在进行的课程；`已上` 只统计已经结束的课程。
+
 ## 隐私
 
 - 教务账号密码只在导入这一次登录过程中使用，不写入本地存储、不写入日志
 - Capacitor 原生桥日志已在 `capacitor.config.ts` 中关闭（`loggingBehavior: 'none'`），避免插件调用参数（学号、密码）被写入 Android logcat
 - 导入后的课程、提醒、主题和壁纸都只保存在本机
 - 壁纸只在本机压缩，不会上传
+- 小组件摘要（课程名、教室、时间、进度）只写入 App 私有 `SharedPreferences`，桌面小组件不联网
+- 课表分享码只包含课表信息和开学第一周周一，不包含学号、密码、提醒、壁纸或主题设置；分享通过系统分享面板或用户手动复制完成，不经过服务器
+- 分享码是 Base64URL 编码而非加密，拿到分享码的人可以导入；请只分享给信任的人
 - 应用不包含统计、广告或第三方数据上报
 
 ## 已知限制
@@ -162,9 +307,42 @@ vite.config.ts         Vite 配置
 - 目前只有自定义时间提醒，尚未自动按课表生成“上课前提醒”
 - 提醒可能受系统省电策略影响；如未开启「闹钟和提醒」权限，触发时间可能延迟
 - 安卓没有统一的“灵动岛”接口，本应用发送的是标准本地通知；小米超级岛、OPPO 流体云、vivo 原子岛等需要各厂商适配，不能保证被系统展示成灵动岛
+- 小组件目前由 App 侧同步数据；App 完全退出后不会重新计算“剩余课程/时间进度”，系统最长每 30 分钟会触发一次普通刷新，但不会重新计算课程状态。若需要后台每分钟级刷新，需要再加 WorkManager/AlarmManager 并在原生侧重算
+- App 内「添加桌面小组件」依赖桌面启动器支持 `requestPinAppWidget`（Android 8.0+）；部分第三方桌面可能不支持，此时会提示手动添加
+- 课表分享码在聊天软件中可能被截断或改写；如果解析失败，请重新复制完整分享内容。分享内容没有加密，长度也会随课程数量增加
+- 教务导入和分享码导入都必须确认「开学第一周周一」；没有开课日历时无法计算准确日期
+- 「重新进入 App 自动回到当前周」需要已设置「开学第一周周一」且当前处于教学周内；未设置校历、学期未开始或已结束时保留上次查看的周次
+- 默认节次结束时间按每节 45 分钟处理；如学校作息不同，请调整 `src/sample.ts`
 
 ## 后续计划
 
 - 自动按课表生成上课前提醒
-- JSON 课程导入导出与备份
+- 分享码二维码扫码导入与 JSON 文件备份
 - Android 16 Live Updates / 厂商灵动岛适配
+- 小组件后台定时刷新（WorkManager / AlarmManager）
+
+## 更新记录
+
+### v1.1.0
+
+- 外观中新增「关于」，展示版本、作者、邮箱和 GitHub 仓库
+- 壁纸画质提升：优先 WebP 压缩，最长边从 1600px 提升到 2560px
+- 新增壁纸显示设置：铺满屏幕 / 完整显示、顶部 / 居中 / 底部焦点、0–60% 壁纸淡化
+- 完整显示时用同一张壁纸的模糊背景填满两侧
+- 新增「今日进度」时间线面板、已结束/进行中/未开始课程状态和每分钟刷新
+- 今日进度改为按课程总时长计算（已上分钟 / 今日课程总分钟），不再按 08:00–22:00 的时间流逝计算
+- 今天之前上过的课全部置灰：按课程实际日期判断，历史周和本周较早的星期都会显示「已结束」
+- 新增 4×2 原生桌面小组件（今日未上课程、进度、教学周、点击打开 App）
+- 「今日进度」面板新增「＋ 添加桌面小组件」快捷按钮，通过系统 `requestPinAppWidget` 添加
+- 周课表、每日课程和小组件按上午/下午/晚间分组展示
+- 教务导入新增「开学第一周周一」必填提示，导入成功后跳转到当前周
+- 新增课表分享码：A 通过系统分享发送，B 在 App 内粘贴即可导入，无需登录教务系统
+- 每日课程支持左右滑动切换周几并循环
+- 今日课程全部结束后不再显示当前/下一节课，也不显示明天的课
+- 重新打开 App 或从后台回到前台时自动进入当前教学周
+- 顶部周次栏合并到今日进度面板底部，位于「＋ 添加桌面小组件」右侧；去掉可见边框/背景但保留原点击范围
+- `versionCode` 升级为 2
+
+### v1.0.0
+
+- 首个版本：双页课表、滑动切周、每日课程、教务导入、提醒、壁纸与液态玻璃外观
