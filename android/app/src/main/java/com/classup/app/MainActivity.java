@@ -1,5 +1,6 @@
 package com.classup.app;
 
+import android.content.Intent;
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
@@ -46,5 +47,14 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OpenExternalPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(UpdateNotifyScheduler.EXTRA_OPEN_UPDATE, false)) {
+            UpdateNotifyPlugin.dispatchNotificationTap(getBridge());
+        }
     }
 }

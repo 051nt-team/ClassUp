@@ -179,9 +179,33 @@ final class OverlayScheduler {
         return isIslandEnabled(context) && MODE_CUSTOM.equals(islandMode(context));
     }
 
-    /** 当前配置是否具备运行条件（系统胶囊模式不需要悬浮窗权限；自定义模式/悬浮提醒需要）。 */
+    /** 系统实时胶囊模式（Android 16+ Live Updates / 厂商胶囊，不需要悬浮窗权限）。 */
+    static boolean canRunSystemIsland(Context context) {
+        return isIslandEnabled(context) && MODE_SYSTEM.equals(islandMode(context));
+    }
+
+    /** 自定义悬浮胶囊模式（需要悬浮窗权限）。 */
+    static boolean canRunCustomIsland(Context context) {
+        return (
+            isIslandEnabled(context) &&
+            MODE_CUSTOM.equals(islandMode(context)) &&
+            canDrawOverlays(context)
+        );
+    }
+
+    /** 课前悬浮提醒卡片（需要悬浮窗权限）。 */
+    static boolean canRunReminder(Context context) {
+        return isReminderEnabled(context) && canDrawOverlays(context);
+    }
+
+    /** 任一需要悬浮窗视图的能力当前是否具备运行条件。 */
+    static boolean canRunOverlay(Context context) {
+        return canRunCustomIsland(context) || canRunReminder(context);
+    }
+
+    /** 当前配置是否至少有一项能力具备运行条件（各能力独立判定，开启提醒缺权限不杀系统胶囊）。 */
     static boolean canRun(Context context) {
-        return anyEnabled(context) && (!needsOverlayPermission(context) || canDrawOverlays(context));
+        return canRunSystemIsland(context) || canRunOverlay(context);
     }
 
     /**
@@ -296,8 +320,8 @@ final class OverlayScheduler {
             now,
             TimeZone.getDefault(),
             leadMinutes(context),
-            isIslandEnabled(context),
-            isReminderEnabled(context)
+            canRunSystemIsland(context) || canRunCustomIsland(context),
+            canRunReminder(context)
         );
         PendingIntent pendingIntent = buildAlarmIntent(context);
         try {
@@ -321,6 +345,12 @@ final class OverlayScheduler {
                 alarmManager.cancel(buildAlarmIntent(context));
             } catch (Exception ignored) {
                 // 取消失败不影响主流程；后续 scheduleNext/cancel 会继续尝试。
+            }
+            try {
+                // 兼容清理旧版本使用 getForegroundService 排的残留闹钟。
+                alarmManager.cancel(buildLegacyServiceAlarmIntent(context));
+            } catch (Exception ignored) {
+                // 忽略。
             }
         }
         record(context, 0L);
@@ -348,9 +378,23 @@ final class OverlayScheduler {
     }
 
     private static PendingIntent buildAlarmIntent(Context context) {
+        // 统一经 SystemReceiver 广播唤醒：
+        // - 需要悬浮窗（已持 SYSTEM_ALERT_WINDOW）时可安全拉起 OverlayService；
+        // - 仅系统实时胶囊（无悬浮窗权限）时直接由 NotificationManager 更新通知，
+        //   彻底规避 Android 12–17 后台启动 ForegroundServiceStartNotAllowedException。
+        Intent intent = new Intent(context, SystemReceiver.class);
+        intent.setAction(ACTION_ALARM);
+        return PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static PendingIntent buildLegacyServiceAlarmIntent(Context context) {
         Intent intent = new Intent(context, OverlayService.class);
         intent.setAction(ACTION_ALARM);
-        // getForegroundService 直接拉起前台服务（API 26+），省掉中间广播接收器。
         return PendingIntent.getForegroundService(
             context,
             REQUEST_CODE_ALARM,
@@ -402,10 +446,11 @@ final class OverlayScheduler {
         result.put("serviceRunning", OverlayService.isRunning());
         result.put("islandVisible", OverlayService.isIslandVisible());
         result.put("liveUpdateActive", OverlayService.isLiveActive());
-        result.put("nextTriggerAt", canRun(context) ? scheduledAt : 0L);
+        long effectiveTriggerAt = canRun(context) ? scheduledAt : 0L;
+        result.put("nextTriggerAt", effectiveTriggerAt);
         result.put(
             "nextTriggerLabel",
-            Timeline.formatTriggerLabel(scheduledAt, now, TimeZone.getDefault())
+            Timeline.formatTriggerLabel(effectiveTriggerAt, now, TimeZone.getDefault())
         );
         result.put("lastSyncAt", prefs.getLong(KEY_LAST_SYNC_AT, 0L));
         result.put("lastError", OverlayService.lastError());
@@ -541,7 +586,23 @@ final class OverlayScheduler {
             if (action == null) {
                 return;
             }
+            if (OverlayService.ACTION_STOP.equals(action)) {
+                try {
+                    prefs(context)
+                        .edit()
+                        .putBoolean(KEY_ISLAND_ENABLED, false)
+                        .putBoolean(KEY_REMINDER_ENABLED, false)
+                        .apply();
+                    cancel(context);
+                    OverlayService.cancelSystemLiveNotification(context);
+                    OverlayService.requestStop(context);
+                } catch (Exception ignored) {
+                    // 忽略。
+                }
+                return;
+            }
             if (
+                !ACTION_ALARM.equals(action) &&
                 !Intent.ACTION_BOOT_COMPLETED.equals(action) &&
                 !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action) &&
                 !Intent.ACTION_TIME_CHANGED.equals(action) &&
@@ -552,13 +613,31 @@ final class OverlayScheduler {
             }
             try {
                 if (!canRun(context)) {
-                    // 开关关闭/权限被撤销：顺手清掉可能残留的闹钟，不做任何启动。
+                    // 开关关闭/权限被撤销：顺手清掉可能残留的闹钟与常驻通知，不做任何启动。
                     cancel(context);
+                    OverlayService.cancelSystemLiveNotification(context);
+                    OverlayService.requestStop(context);
                     return;
                 }
-                // 先重排下一次心跳，再把服务拉起来立即按当前时间重算一次显示。
+                // 先重排下一次心跳，避免后续异常断链。
                 scheduleNext(context);
-                OverlayService.startSafely(context);
+                if (canRunOverlay(context)) {
+                    // 持有 SYSTEM_ALERT_WINDOW：可合法在后台拉起前台服务渲染悬浮窗/提醒卡片。
+                    boolean started = OverlayService.startSafely(context);
+                    if (!started && canRunSystemIsland(context)) {
+                        OverlayService.syncSystemLiveNotification(context);
+                    }
+                } else if (canRunSystemIsland(context)) {
+                    // 仅系统实时胶囊：不依赖后台启动 FGS，直接通过 NotificationManager 刷新通知，
+                    // 若前台服务当前已在运行则顺带同步刷新一次。
+                    if (OverlayService.isRunning()) {
+                        if (!OverlayService.startSafely(context)) {
+                            OverlayService.syncSystemLiveNotification(context);
+                        }
+                    } else {
+                        OverlayService.syncSystemLiveNotification(context);
+                    }
+                }
             } catch (Exception ignored) {
                 // 吞掉异常：避免系统广播接收器崩溃；下一次触发或打开 App 会自愈。
             }
@@ -885,10 +964,12 @@ final class OverlayScheduler {
             }
 
             int minutesToNext = Math.max(0, (int) Math.ceil(next.startMinutes - nowMinutes));
-            boolean inLeadWindow = nowMinutes >= (next.startMinutes - lead);
+            long nextStartEpoch = localTimeAt(cal, zone, next.startMinutes);
+            long leadStartEpoch = nextStartEpoch - lead * 60_000L;
+            boolean inLeadWindow = nowMillis >= leadStartEpoch;
             if (!inLeadWindow) {
-                // 还没进入课前窗口：胶囊隐藏，但在窗口开启的那一刻需要被唤醒并显示。
-                long showAt = localTimeAt(cal, zone, next.startMinutes) - lead * 60_000L;
+                // 还没进入课前窗口：胶囊隐藏，但在窗口开启的那一刻（+BOUNDARY_SLACK_MS）需要被唤醒。
+                long showAt = leadStartEpoch + BOUNDARY_SLACK_MS;
                 if (showAt <= nowMillis) {
                     showAt = nowMillis + RETRY_GUARD_MS;
                 }
@@ -978,9 +1059,13 @@ final class OverlayScheduler {
                     long endAt = localTimeAt(cal, zone, course.endMinutes);
                     best = minFuture(best, startAt + BOUNDARY_SLACK_MS, nowMillis);
                     best = minFuture(best, endAt + BOUNDARY_SLACK_MS, nowMillis);
-                    // 课前 N 分钟：胶囊出现 + 原生课前提醒，两个开关任一打开就需要这个触发点。
+                    // 课前 N 分钟：胶囊出现 + 原生课前提醒，加 BOUNDARY_SLACK_MS 避免早醒 1ms 被 Doze 节流。
                     if (islandEnabled || reminderEnabled) {
-                        best = minFuture(best, startAt - lead * 60_000L, nowMillis);
+                        best = minFuture(
+                            best,
+                            startAt - lead * 60_000L + BOUNDARY_SLACK_MS,
+                            nowMillis
+                        );
                     }
                 }
             }

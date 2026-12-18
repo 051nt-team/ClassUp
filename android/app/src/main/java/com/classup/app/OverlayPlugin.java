@@ -67,6 +67,9 @@ public class OverlayPlugin extends Plugin {
             // 重新 post 通知才能让系统按新的推广权限重新评估胶囊展示。
             if (OverlayScheduler.canRun(context)) {
                 OverlayService.startSafely(context);
+            } else {
+                OverlayService.cancelSystemLiveNotification(context);
+                OverlayService.requestStop(context);
             }
             call.resolve(OverlayScheduler.buildStatus(context));
         } catch (Exception error) {
@@ -149,7 +152,8 @@ public class OverlayPlugin extends Plugin {
             OverlayScheduler.setIslandMode(context, mode);
             if (OverlayScheduler.canRun(context)) {
                 OverlayService.startSafely(context);
-            } else if (!OverlayScheduler.anyEnabled(context) || OverlayScheduler.needsOverlayPermission(context)) {
+            } else {
+                OverlayService.cancelSystemLiveNotification(context);
                 OverlayService.requestStop(context);
             }
             OverlayScheduler.scheduleNext(context);
@@ -261,10 +265,10 @@ public class OverlayPlugin extends Plugin {
             call.resolve(result);
             return;
         }
-        OverlayService.showReminder(context, title, body);
-        result.put("shown", true);
+        boolean shown = OverlayService.showReminder(context, title, body);
+        result.put("shown", shown);
         result.put("needsOverlayPermission", false);
-        result.put("reason", "");
+        result.put("reason", shown ? "" : "service_start_failed");
         call.resolve(result);
     }
 
@@ -285,10 +289,11 @@ public class OverlayPlugin extends Plugin {
             OverlayScheduler.prefs(context).edit().putBoolean(key, enabled).apply();
             boolean runnable = OverlayScheduler.canRun(context);
             if (runnable) {
-                // 有权限：拉服务并立即刷新一次（密等，重复调用无副作用）。
+                // 有权限：拉服务并立即刷新一次（幂等，重复调用无副作用）。
                 OverlayService.startSafely(context);
-            } else if (!OverlayScheduler.anyEnabled(context) || OverlayScheduler.needsOverlayPermission(context)) {
-                // 两个开关都关了，或需要悬浮窗权限但未授权：收尾退出，不留常驻空服务。
+            } else {
+                // 没有任何具备运行条件的能力：清理独立通知并收尾退出，不留常驻空服务。
+                OverlayService.cancelSystemLiveNotification(context);
                 OverlayService.requestStop(context);
             }
             // 没有权限时 scheduleNext 内部会直接取消闹钟，不会白唤醒进程。
@@ -334,16 +339,19 @@ public class OverlayPlugin extends Plugin {
         result.put("overlayAllowed", false);
         result.put("islandEnabled", false);
         result.put("reminderEnabled", false);
+        result.put("islandMode", OverlayScheduler.MODE_SYSTEM);
         result.put("prompted", false);
         result.put("needsOverlayPermission", false);
         result.put("leadMinutes", OverlayScheduler.DEFAULT_LEAD_MINUTES);
         result.put("serviceRunning", false);
         result.put("islandVisible", false);
+        result.put("liveUpdateActive", false);
         result.put("nextTriggerAt", 0L);
         result.put("nextTriggerLabel", "无");
         result.put("lastSyncAt", 0L);
         result.put("lastError", "status_unavailable");
         result.put("liveUpdateSupported", false);
+        result.put("promotedAllowed", false);
         return result;
     }
 }
