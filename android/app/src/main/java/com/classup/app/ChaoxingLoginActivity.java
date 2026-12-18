@@ -86,8 +86,10 @@ public class ChaoxingLoginActivity extends AppCompatActivity {
         View root = findViewById(R.id.chaoxing_login_root);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets bars = insets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
-            v.setPadding(0, bars.top, 0, bars.bottom);
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
         ViewCompat.requestApplyInsets(root);
@@ -140,6 +142,11 @@ public class ChaoxingLoginActivity extends AppCompatActivity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
+        try {
+            settings.setSafeBrowsingEnabled(true);
+        } catch (Exception ignored) {
+            // 个别 ROM 不支持，忽略
+        }
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -261,9 +268,11 @@ public class ChaoxingLoginActivity extends AppCompatActivity {
             webView.stopLoading();
             webView.setWebChromeClient(null);
             webView.setWebViewClient(null);
-            if (isFinishing()) {
-                webView.destroy();
+            if (webView.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) webView.getParent()).removeView(webView);
             }
+            webView.removeAllViews();
+            webView.destroy();
             webView = null;
         }
         super.onDestroy();

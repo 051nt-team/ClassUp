@@ -139,16 +139,32 @@ public final class ChaoxingSession {
         return true;
     }
 
-    /** 清除 CookieManager 与加密会话（退出登录）。 */
+    /** 清除 CookieManager 与加密会话（退出登录，支持异步完成回调避免竞态）。 */
     public static void logout(Context context) {
+        logoutAsync(context, null);
+    }
+
+    public static void logoutAsync(Context context, Runnable onComplete) {
+        clearSaved(context);
         try {
             CookieManager cm = CookieManager.getInstance();
-            cm.removeAllCookies(null);
-            cm.flush();
+            cm.removeAllCookies(removed -> {
+                try {
+                    cm.flush();
+                } catch (Exception ignored) {
+                    // 忽略
+                }
+                if (onComplete != null) {
+                    onComplete.run();
+                }
+            });
+            return;
         } catch (Exception ignored) {
             // 即使 WebView 尚未初始化也不影响清理本地加密会话
         }
-        clearSaved(context);
+        if (onComplete != null) {
+            onComplete.run();
+        }
     }
 
     /**
@@ -187,14 +203,21 @@ public final class ChaoxingSession {
         }
     }
 
-    /** 是否允许在内置 WebView 打开：仅 http/https 且主机为学习通（chaoxing.com/xuexitong.com）。 */
+    /** 是否允许在内置 WebView 打开：仅 http/https、无反斜杠/用户信息，且主机为学习通域名。 */
     public static boolean isChaoxingUrl(String url) {
-        if (url == null || url.trim().isEmpty()) return false;
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty() || trimmed.indexOf('\\') >= 0) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch <= 0x20 || ch == 0x7f) return false;
+        }
         try {
-            Uri uri = Uri.parse(url.trim());
+            Uri uri = Uri.parse(trimmed);
             String scheme = uri.getScheme();
             String host = uri.getHost();
             if (scheme == null || host == null) return false;
+            if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
             if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return false;
             return ChaoxingParser.isChaoxingHost(host);
         } catch (Exception e) {
@@ -322,8 +345,16 @@ public final class ChaoxingSession {
     }
 
     private static String encryptCookie(String plain) {
+        String encoded = encryptCookieOnce(plain, false);
+        if (encoded != null) return encoded;
+        // 若旧 Keystore 密钥已失效（ROM 升级等），删除并重建密钥后重试一次。
+        deleteKeyQuietly();
+        return encryptCookieOnce(plain, true);
+    }
+
+    private static String encryptCookieOnce(String plain, boolean forceCreate) {
         try {
-            SecretKey key = getOrCreateKey();
+            SecretKey key = forceCreate ? createKey() : getOrCreateKey();
             if (key == null) return null;
             Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -337,6 +368,18 @@ public final class ChaoxingSession {
             return Base64.encodeToString(payload, Base64.NO_WRAP);
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    private static void deleteKeyQuietly() {
+        try {
+            KeyStore ks = KeyStore.getInstance(KEYSTORE);
+            ks.load(null);
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS);
+            }
+        } catch (Exception ignored) {
+            // 忽略
         }
     }
 
@@ -373,6 +416,14 @@ public final class ChaoxingSession {
         try {
             SecretKey existing = getExistingKey();
             if (existing != null) return existing;
+            return createKey();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static SecretKey createKey() {
+        try {
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
             KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
                     KEY_ALIAS,

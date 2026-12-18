@@ -73,8 +73,11 @@ public class ChaoxingTaskActivity extends AppCompatActivity {
 
         View root = findViewById(R.id.chaoxing_task_root);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
-            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
-            v.setPadding(0, bars.top, 0, bars.bottom);
+            Insets bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
         ViewCompat.requestApplyInsets(root);
@@ -110,9 +113,12 @@ public class ChaoxingTaskActivity extends AppCompatActivity {
             }
         });
 
+        String safeUrl = url.regionMatches(true, 0, "http://", 0, 7)
+                ? "https://" + url.substring(7)
+                : url;
         // 冷启动后 CookieManager 可能为空：把加密保存的会话恢复进去（仅学习通域名）。
-        ChaoxingSession.ensureCookiesInWebView(this, url);
-        webView.loadUrl(url);
+        ChaoxingSession.ensureCookiesInWebView(this, safeUrl);
+        webView.loadUrl(safeUrl);
     }
 
     private void configureWebView() {
@@ -172,8 +178,10 @@ public class ChaoxingTaskActivity extends AppCompatActivity {
                     return true;
                 }
                 // 只读查看仅限学习通域名，避免把会话带到第三方页面或跳出只读边界。
-                if (!ChaoxingParser.isChaoxingHost(uri.getHost())) {
-                    Toast.makeText(ChaoxingTaskActivity.this, "只读查看仅支持学习通页面，其他链接已拦截", Toast.LENGTH_SHORT).show();
+                if (!ChaoxingSession.isChaoxingUrl(uri.toString())) {
+                    if (request.isForMainFrame()) {
+                        Toast.makeText(ChaoxingTaskActivity.this, "只读查看仅支持学习通页面，其他链接已拦截", Toast.LENGTH_SHORT).show();
+                    }
                     return true;
                 }
                 return false;
@@ -228,9 +236,11 @@ public class ChaoxingTaskActivity extends AppCompatActivity {
             webView.stopLoading();
             webView.setWebChromeClient(null);
             webView.setWebViewClient(null);
-            if (isFinishing()) {
-                webView.destroy();
+            if (webView.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) webView.getParent()).removeView(webView);
             }
+            webView.removeAllViews();
+            webView.destroy();
             webView = null;
         }
         super.onDestroy();

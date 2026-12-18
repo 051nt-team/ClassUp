@@ -91,6 +91,7 @@ public class ChaoxingPlugin extends Plugin {
 
     private final Object syncLock = new Object();
     private final AtomicBoolean syncing = new AtomicBoolean(false);
+    private final AtomicBoolean loginInFlight = new AtomicBoolean(false);
     private volatile long lastSyncStartedAt = 0L;
 
     // ------------------------------------------------------------------ 插件方法
@@ -121,17 +122,30 @@ public class ChaoxingPlugin extends Plugin {
             return;
         }
         Activity activity = getActivity();
-        if (activity == null) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             call.reject("当前无法打开登录页，请稍后重试", "UNAVAILABLE");
+            return;
+        }
+        if (!loginInFlight.compareAndSet(false, true)) {
+            call.reject("正在登录中，请稍候", "LOGIN_IN_PROGRESS");
             return;
         }
         Intent intent = new Intent(ctx, ChaoxingLoginActivity.class);
         intent.putExtra(ChaoxingLoginActivity.EXTRA_FROM, "sync");
         // ActivityResultLauncher 必须在主线程触发。
         activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                loginInFlight.set(false);
+                call.reject("当前无法打开登录页，请稍后重试", "UNAVAILABLE");
+                return;
+            }
             try {
                 startActivityForResult(call, intent, "handleLoginResult");
+                if (getBridge() == null || getBridge().getSavedCall(call.getCallbackId()) == null) {
+                    loginInFlight.set(false);
+                }
             } catch (Exception e) {
+                loginInFlight.set(false);
                 call.reject("无法打开登录页，请稍后重试", "UNAVAILABLE");
             }
         });
@@ -140,6 +154,7 @@ public class ChaoxingPlugin extends Plugin {
     /** 登录页返回：成功/取消都 resolve（返回 loggedIn 状态），只有异常才 reject。 */
     @ActivityCallback
     private void handleLoginResult(PluginCall call, ActivityResult result) {
+        loginInFlight.set(false);
         if (call == null) return;
         Context ctx = getContext();
         boolean loggedIn = ChaoxingSession.isLoggedIn(ctx);
@@ -159,11 +174,16 @@ public class ChaoxingPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    @Override
+    protected void handleOnDestroy() {
+        loginInFlight.set(false);
+        super.handleOnDestroy();
+    }
+
     @PluginMethod
     public void logout(PluginCall call) {
         Activity activity = getActivity();
-        Runnable task = () -> {
-            ChaoxingSession.logout(getContext());
+        Runnable finish = () -> {
             synchronized (syncLock) {
                 lastSyncStartedAt = 0L;
             }
@@ -171,7 +191,8 @@ public class ChaoxingPlugin extends Plugin {
             ret.put("loggedIn", false);
             call.resolve(ret);
         };
-        if (activity != null) {
+        Runnable task = () -> ChaoxingSession.logoutAsync(getContext(), finish);
+        if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
             activity.runOnUiThread(task);
         } else {
             task.run();
@@ -372,7 +393,9 @@ public class ChaoxingPlugin extends Plugin {
                             }
                             putExam(examMap, item);
                         }
-                    } else {
+                    } else if (perCourseExamCourses == 0) {
+                        // 仅当尚未有任何课程成功拿到课程内考试时才停止逐课尝试，
+                        // 避免单门课临时失败把后续全部课程的考试抓取一票否决。
                         perCourseExamSupported = false;
                     }
                 }
@@ -408,7 +431,7 @@ public class ChaoxingPlugin extends Plugin {
             }
             exams.addAll(examMap.values());
 
-            boolean perCourseOk = Boolean.TRUE.equals(perCourseExamSupported) && perCourseExamCourses > 0;
+            boolean perCourseOk = perCourseExamCourses > 0;
             if (perCourseOk) {
                 // 课程内考试列表已返回数据：即使全校表失败也不影响主要结果；仅在完全没有考试时提示。
                 if (exams.isEmpty() && !globalFetched) {
@@ -423,7 +446,7 @@ public class ChaoxingPlugin extends Plugin {
                     warnings.add("未从考试接口解析到考试条目（可能暂无考试，或考试页面已改版）；作业数据不受影响，请以学习通官方页面为准。");
                 }
                 // 明确“暂无考试”页：不额外 warning，正常展示空态
-            } else if (!globalExams.isEmpty()) {
+            } else if (!exams.isEmpty()) {
                 warnings.add("全校考试列表获取失败" + (globalError == null ? "" : "（" + globalError + "）")
                         + "，当前仅显示课程内解析到的考试。");
             } else {
@@ -450,10 +473,12 @@ public class ChaoxingPlugin extends Plugin {
         if (!hosts.contains("mooc1.chaoxing.com")) hosts.add("mooc1.chaoxing.com");
 
         HttpResult res = null;
+        String usedHost = moocHost;
         boolean permissionDenied = false;
         for (int i = 0; i < hosts.size(); i += 1) {
             if (i > 0) pause();
             String host = hosts.get(i);
+            usedHost = host;
             String url = buildWorkListUrl(host, cid, clz, cpi, enc, openc, workEnc, ut);
             try {
                 res = httpRequest(url, "GET", null, cookie, course.pageUrl);
@@ -479,7 +504,7 @@ public class ChaoxingPlugin extends Plugin {
             return out;
         }
         List<ChaoxingParser.HomeworkItem> items = ChaoxingParser.parseWorkList(
-                res.body, safeCourseName(course), cid, clz, moocHost, System.currentTimeMillis());
+                res.body, safeCourseName(course), cid, clz, usedHost, System.currentTimeMillis());
         if (items.isEmpty() && !ChaoxingParser.looksLikeEmptyList(res.body)) {
             addWarning(warnings, "《" + safeCourseName(course) + "》作业页未解析到条目（可能页面改版或确实没有作业），请以学习通官方页面为准。");
         }
@@ -701,15 +726,17 @@ public class ChaoxingPlugin extends Plugin {
     }
 
     private SyncException authExpired() {
-        // 服务端明确返回登录页/登录重定向：清掉本机会话，避免反复用失效 Cookie 重试。
-        // 同步线程不是主线程：CookieManager 清理尽量投递到主线程执行，避免 WebView 线程约束问题。
+        // 服务端明确返回登录页/登录重定向：同步等待 CookieManager 清理完成（最多 1.5s），
+        // 防止前端收到 AUTH_EXPIRED 后立刻点重新登录时读到残留旧 Cookie 陷入死循环。
         try {
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
             Activity activity = getActivity();
-            if (activity != null) {
-                activity.runOnUiThread(() -> ChaoxingSession.logout(getContext()));
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                activity.runOnUiThread(() -> ChaoxingSession.logoutAsync(getContext(), latch::countDown));
             } else {
-                ChaoxingSession.logout(getContext());
+                ChaoxingSession.logoutAsync(getContext(), latch::countDown);
             }
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (Exception ignored) {
             // 忽略清理异常
         }
@@ -721,10 +748,10 @@ public class ChaoxingPlugin extends Plugin {
 
     /**
      * 发起只读 HTTP 请求并手动跟随重定向。只允许 GET 与课程列表的固定 POST；
-     * 只跟随学习通域名的重定向；不自动携带任何凭据到非学习通域名。
+     * 首次请求与每一跳重定向都强制校验学习通域名与 https，杜绝 Cookie 外泄和明文降级。
      */
     private HttpResult httpRequest(String url, String method, String body, String cookie, String referer) throws IOException {
-        String current = url;
+        String current = validateAndUpgradeChaoxingUrl(url);
         String currentMethod = method;
         String currentBody = body;
         String currentReferer = referer;
@@ -737,19 +764,7 @@ public class ChaoxingPlugin extends Plugin {
                 } catch (Exception e) {
                     throw new IOException("重定向地址异常");
                 }
-                String host;
-                try {
-                    host = new URL(next).getHost();
-                } catch (Exception e) {
-                    throw new IOException("重定向地址异常");
-                }
-                if (!ChaoxingParser.isChaoxingHost(host)) {
-                    throw new IOException("重定向到非学习通站点，已停止");
-                }
-                String scheme = next.toLowerCase(Locale.ROOT);
-                if (!scheme.startsWith("http://") && !scheme.startsWith("https://")) {
-                    throw new IOException("重定向地址异常");
-                }
+                next = validateAndUpgradeChaoxingUrl(next);
                 currentReferer = current;
                 current = next;
                 // 301/302/303：POST 转 GET；307/308 保持原方法（但 POST 只允许课程列表端点）。
@@ -765,15 +780,46 @@ public class ChaoxingPlugin extends Plugin {
         throw new IOException("重定向次数过多");
     }
 
+    private static String validateAndUpgradeChaoxingUrl(String rawUrl) throws IOException {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            throw new IOException("请求地址为空");
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.indexOf('\\') >= 0) {
+            throw new IOException("非法请求地址");
+        }
+        URL parsed;
+        try {
+            parsed = new URL(trimmed);
+        } catch (Exception e) {
+            throw new IOException("请求地址异常");
+        }
+        if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) {
+            throw new IOException("非法请求地址");
+        }
+        String protocol = parsed.getProtocol() == null ? "" : parsed.getProtocol().toLowerCase(Locale.ROOT);
+        if (!"https".equals(protocol) && !"http".equals(protocol)) {
+            throw new IOException("只允许访问学习通 HTTPS 地址");
+        }
+        if (!ChaoxingParser.isChaoxingHost(parsed.getHost())) {
+            throw new IOException("已拦截非学习通站点请求");
+        }
+        if ("http".equals(protocol)) {
+            return "https://" + trimmed.substring("http://".length());
+        }
+        return trimmed;
+    }
+
     private HttpResult requestOnce(String url, String method, String body, String cookie, String referer) throws IOException {
+        String safeUrl = validateAndUpgradeChaoxingUrl(url);
         String upperMethod = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
         if (!"GET".equals(upperMethod) && !"POST".equals(upperMethod)) {
             throw new IOException("只读插件不允许该请求方法");
         }
-        if ("POST".equals(upperMethod) && !isAllowedPostUrl(url)) {
+        if ("POST".equals(upperMethod) && !isAllowedPostUrl(safeUrl)) {
             throw new IOException("只读插件不允许向该地址提交数据");
         }
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = (HttpURLConnection) new URL(safeUrl).openConnection();
         try {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -819,9 +865,16 @@ public class ChaoxingPlugin extends Plugin {
     /** 唯一允许的 POST：课程列表接口（只读查询，不修改任何数据）。 */
     private boolean isAllowedPostUrl(String url) {
         if (url == null) return false;
-        String u = url.toLowerCase(Locale.ROOT);
-        return u.startsWith("https://mooc1-1.chaoxing.com/mooc-ans/visit/courselistdata")
-                || u.startsWith("https://mooc1.chaoxing.com/mooc-ans/visit/courselistdata");
+        try {
+            URL parsed = new URL(url);
+            if (!"https".equalsIgnoreCase(parsed.getProtocol())) return false;
+            String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.ROOT);
+            String path = parsed.getPath() == null ? "" : parsed.getPath();
+            return ("mooc1-1.chaoxing.com".equals(host) || "mooc1.chaoxing.com".equals(host))
+                    && "/mooc-ans/visit/courselistdata".equals(path);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String readLimited(InputStream stream, int maxBytes) throws IOException {
