@@ -6,7 +6,8 @@ export interface QrScanPlugin {
   >;
 }
 
-export interface ShareImagePlugin {
+export interface ShareTimetableNativePlugin {
+  shareText(options: { text: string; title?: string }): Promise<void>;
   shareImage(options: {
     imageDataUrl?: string;
     base64?: string;
@@ -16,7 +17,8 @@ export interface ShareImagePlugin {
 }
 
 const QrScan = registerPlugin<QrScanPlugin>('QrScan');
-const ShareImage = registerPlugin<ShareImagePlugin>('ShareTimetable');
+export const ShareTimetableNative =
+  registerPlugin<ShareTimetableNativePlugin>('ShareTimetable');
 
 /** 打开原生相机扫描二维码；用户取消时抛出可识别的“已取消扫码” */
 export async function scanQrCode(prompt?: string): Promise<string> {
@@ -46,7 +48,7 @@ export async function shareQrImage(
   if (!imageDataUrl.startsWith('data:image/png;base64,')) {
     throw new Error('二维码图片格式不正确');
   }
-  await ShareImage.shareImage({
+  await ShareTimetableNative.shareImage({
     imageDataUrl,
     fileName: 'classup-timetable-qr.png',
     title,

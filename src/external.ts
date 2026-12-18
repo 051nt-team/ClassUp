@@ -32,9 +32,19 @@ export async function openExternal(url: string): Promise<void> {
     await OpenExternal.openUrl({ url });
     return;
   }
+  if (/^mailto:/i.test(url)) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return;
+  }
   const opened = window.open(url, '_blank');
   if (opened) opened.opener = null;
   if (!opened) {
-    throw new Error('浏览器阻止了新窗口，已复制内容，请手动打开');
+    throw new Error('浏览器阻止了新窗口，请手动打开链接');
   }
 }

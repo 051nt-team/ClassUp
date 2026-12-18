@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { PluginListenerHandle } from '@capacitor/core';
 
 /**
  * 新版本摘要推送（Android 原生后台检查）的 JS 封装。
@@ -93,6 +94,10 @@ export interface UpdateNotifyPlugin {
   setEnabled(options: { enabled: boolean }): Promise<Partial<UpdateNotifyStatus>>;
   checkNow(): Promise<Partial<UpdateNotifyCheckResult>>;
   openNotificationSettings(): Promise<Partial<OpenNotificationSettingsResult>>;
+  addListener?(
+    eventName: 'updateNotificationTapped',
+    listenerFunc: (status: Partial<UpdateNotifyStatus>) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 export const UpdateNotify = registerPlugin<UpdateNotifyPlugin>('UpdateNotify');
@@ -302,5 +307,24 @@ export async function openNotificationSettings(): Promise<OpenNotificationSettin
     return result;
   } catch {
     return { opened: false, reason: 'error' };
+  }
+}
+
+/** 监听 App 在前台时用户点击「新版本通知」的事件（来自 MainActivity.onNewIntent）。 */
+export async function addUpdateNotificationTapListener(
+  listener: (status: UpdateNotifyStatus) => void,
+): Promise<(() => void) | null> {
+  if (!Capacitor.isNativePlatform() || typeof UpdateNotify.addListener !== 'function') {
+    return null;
+  }
+  try {
+    const handle = await UpdateNotify.addListener('updateNotificationTapped', (raw) => {
+      listener(normalizeUpdateNotifyStatus({ ...raw, platform: 'android' }));
+    });
+    return () => {
+      void handle.remove();
+    };
+  } catch {
+    return null;
   }
 }

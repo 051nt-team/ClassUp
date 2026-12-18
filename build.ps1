@@ -119,7 +119,10 @@ function Resolve-Node {
     $minor = $parts[1]
     $supported = ($major -eq 20 -and $minor -ge 19) -or ($major -ge 22 -and ($major -gt 22 -or $minor -ge 12))
     if (-not $supported) {
-        Fail ('Node.js v{0}.{1} is too old for Vite 8. Need ^20.19.0 or >=22.12.0; Node.js 22 LTS is recommended.' -f $major, $minor)
+        Fail ('Node.js v{0}.{1} is too old for Vite 8. Need ^20.19.0 or >=22.12.0; Node.js 24 LTS is recommended for Capacitor 9.' -f $major, $minor)
+    }
+    if ($major -lt 24) {
+        Write-Host ('WARNING: Node.js v{0}.{1} detected; @capacitor/cli 9 recommends Node.js >=24.' -f $major, $minor) -ForegroundColor Yellow
     }
     Write-Host ('Node.js: ' + (& node -v)) -ForegroundColor DarkGray
 }
@@ -164,12 +167,21 @@ function Resolve-Jdk21 {
         $dir = Join-Path $env:ProgramFiles $root
         if (Test-Path -LiteralPath $dir) {
             Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -match '21' } |
+                Where-Object { $_.Name -match '(jdk|21|22|24)' } |
                 ForEach-Object { $candidates.Add($_.FullName) }
         }
     }
-    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+    $pathJava = Get-CommandPath 'java'
+    if ($pathJava) {
+        $candidates.Add((Split-Path -Parent (Split-Path -Parent $pathJava)))
+    }
+    $unique = @($candidates | Select-Object -Unique)
+    foreach ($candidate in $unique) {
         if ((Get-JavaMajor $candidate) -eq 21) { return $candidate }
+    }
+    foreach ($candidate in $unique) {
+        $major = Get-JavaMajor $candidate
+        if ($major -and $major -ge 21 -and $major -le 24) { return $candidate }
     }
     return $null
 }

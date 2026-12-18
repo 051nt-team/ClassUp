@@ -346,21 +346,38 @@ function findShareCodeEntries(input: string): ShareCodeEntry[] {
       const markerIndex = input.indexOf(marker, from);
       if (markerIndex < 0) break;
       from = markerIndex + marker.length;
-      const tail = input
-        .slice(markerIndex + marker.length)
-        .replace(/\s+/g, '');
-      const match = /^[A-Za-z0-9_-]+/.exec(tail);
-      if (!match) continue;
-      const payload = match[0];
-      found.push({
-        index: markerIndex,
-        entry: {
-          format,
-          marker,
-          payload,
-          code: marker + payload,
-        },
-      });
+      const rawTail = input.slice(markerIndex + marker.length);
+      const candidates: string[] = [];
+      // 1) 优先取紧跟在前缀后的连续 Base64URL token，避免把后续换行里的英文/年份拼进 payload。
+      const directMatch = /^[A-Za-z0-9_-]+/.exec(rawTail);
+      if (directMatch) {
+        candidates.push(directMatch[0]);
+      }
+      // 2) 兼容被聊天软件折成多行的纯 Base64URL 分享码：遇到空行、中文、标点或新标记即停止。
+      const lines = rawTail.split(/\r?\n/);
+      const joinedLines: string[] = [];
+      for (const rawLine of lines) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) break;
+        if (trimmed.includes(SHARE_CODE_MARKER) || trimmed.includes(QR_SHARE_CODE_MARKER)) break;
+        if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) break;
+        joinedLines.push(trimmed);
+      }
+      const wrapped = joinedLines.join('');
+      if (wrapped && !candidates.includes(wrapped)) {
+        candidates.push(wrapped);
+      }
+      for (const payload of candidates) {
+        found.push({
+          index: markerIndex,
+          entry: {
+            format,
+            marker,
+            payload,
+            code: marker + payload,
+          },
+        });
+      }
     }
   }
   found.sort((a, b) => a.index - b.index);

@@ -13,6 +13,7 @@ android {
     defaultConfig {
         applicationId "com.classup.app"
         minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 6
         versionName "1.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -30,9 +31,10 @@ android {
     }
     sourceSets {
         test {
-            // Keep the pure-JVM research test in .research, but give it the
-            // Android app's classpath so VS Code's Java project can resolve it.
-            java.srcDirs += ['../../.research/widget/java']
+            // Keep the pure-JVM research test in .research when present locally.
+            if (file('../../.research/widget/java').exists()) {
+                java.srcDirs += ['../../.research/widget/java']
+            }
         }
     }
 }

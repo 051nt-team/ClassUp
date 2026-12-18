@@ -167,8 +167,17 @@ public class ShareTimetablePlugin extends Plugin {
         String title = normalizeTitle(call.getString("title", DEFAULT_IMAGE_TITLE), DEFAULT_IMAGE_TITLE);
         String fileName = sanitizeFileName(call.getString("fileName", null));
 
-        String imageDataUrl = trimToNull(call.getString("imageDataUrl", null));
-        String rawBase64 = trimToNull(call.getString("base64", null));
+        String rawImageDataUrl = call.getString("imageDataUrl", null);
+        String rawBase64Input = call.getString("base64", null);
+        if (
+            (rawImageDataUrl != null && rawImageDataUrl.length() > MAX_BASE64_CHARS + 64) ||
+            (rawBase64Input != null && rawBase64Input.length() > MAX_BASE64_CHARS + 64)
+        ) {
+            call.reject("图片数据过大，无法分享", "INVALID_ARGUMENT");
+            return;
+        }
+        String imageDataUrl = trimToNull(rawImageDataUrl);
+        String rawBase64 = trimToNull(rawBase64Input);
 
         String payload;
         try {
@@ -211,13 +220,15 @@ public class ShareTimetablePlugin extends Plugin {
         File target = new File(imageDir, fileName);
         Uri contentUri;
         try {
-            ensureShareDirectory(imageDir);
-            ensureInsideDirectory(imageDir, target);
-            writePngFile(imageDir, target, pngBytes);
-            cleanupShareDirectory(imageDir, target);
+            synchronized (SHARE_IO_LOCK) {
+                ensureShareDirectory(imageDir);
+                ensureInsideDirectory(imageDir, target);
+                writePngFile(imageDir, target, pngBytes);
+                cleanupShareDirectory(imageDir, target);
+            }
         } catch (IOException error) {
             Log.w(TAG, "shareImage: write failed (" + error.getClass().getSimpleName() + ")");
-            call.reject("保存分享图片失败，请重试", "IMAGE_WRITE_FAILED", error);
+            call.reject("保存分享图片失败，请重试", "IMAGE_WRITE_FAILED");
             return;
         } catch (SecurityException error) {
             Log.w(TAG, "shareImage: write denied (" + error.getClass().getSimpleName() + ")");
@@ -245,7 +256,7 @@ public class ShareTimetablePlugin extends Plugin {
         send.putExtra(Intent.EXTRA_TITLE, title);
         // ClipData 让 Chooser 预览与部分接收方也能拿到 URI；配合 FLAG_GRANT_READ_URI_PERMISSION
         // 授予临时读取权限，接收方无需存储权限即可读取 cache 文件。
-        send.setClipData(ClipData.newRawUri(title, contentUri));
+        send.setClipData(ClipData.newUri(activity.getContentResolver(), title, contentUri));
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
         JSObject result = new JSObject();
@@ -289,7 +300,7 @@ public class ShareTimetablePlugin extends Plugin {
             } catch (RuntimeException error) {
                 // 包括 AndroidRuntimeException、包装后的 TransactionTooLargeException 等。
                 Log.w(TAG, stage + ": " + error.getClass().getSimpleName());
-                call.reject("无法打开系统分享，请手动复制分享内容", "SHARE_FAILED", error);
+                call.reject("无法打开系统分享，请手动复制分享内容", "SHARE_FAILED");
                 return;
             }
             // 启动成功即完成；用户是否选中应用、是否发送成功无法从 Chooser 可靠获知。
@@ -481,15 +492,11 @@ public class ShareTimetablePlugin extends Plugin {
         }
     }
 
-    /**
-     * 先写 {@code .tmp} 再替换目标文件，避免同名的旧文件被读到一半；成功后只保留当前文件。
-     * 任何失败都会删除临时文件，不留下半成品。
-     */
+    private static final Object SHARE_IO_LOCK = new Object();
+    private static final long STALE_SHARE_FILE_AGE_MS = 15L * 60L * 1000L;
+
     private static void writePngFile(File dir, File target, byte[] bytes) throws IOException {
-        File temp = new File(dir, target.getName() + ".tmp");
-        if (temp.exists() && !temp.delete()) {
-            throw new IOException("cannot clear temporary share image");
-        }
+        File temp = File.createTempFile("classup-qr-", ".tmp", dir);
         FileOutputStream output = null;
         try {
             output = new FileOutputStream(temp, false);
@@ -497,7 +504,6 @@ public class ShareTimetablePlugin extends Plugin {
             output.flush();
             output.close();
             output = null;
-            // Linux/Android 上 rename 会原子覆盖已存在的目标文件；若个别文件系统不支持覆盖，则先删旧文件再重试。
             if (temp.renameTo(target)) {
                 return;
             }
@@ -512,10 +518,9 @@ public class ShareTimetablePlugin extends Plugin {
                 try {
                     output.close();
                 } catch (IOException ignored) {
-                    // 关闭失败不覆盖主错误；临时文件会在下方尽力清理。
+                    // 忽略。
                 }
             }
-            // 仅在重命名失败时还有临时文件；重命名成功后 temp 已不存在。
             if (temp.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 temp.delete();
@@ -523,17 +528,24 @@ public class ShareTimetablePlugin extends Plugin {
         }
     }
 
-    /** 删除专用目录中除当前目标外的遗留文件/目录，保证缓存不会随分享次数无限增长。 */
+    /** 清理超过 15 分钟的遗留分享缓存，避免删除其他应用仍在异步读取的近期分享图。 */
     private static void cleanupShareDirectory(File dir, File keep) {
         File[] files = dir.listFiles();
         if (files == null) {
             return;
         }
+        long cutoff = System.currentTimeMillis() - STALE_SHARE_FILE_AGE_MS;
         for (File file : files) {
             if (file.equals(keep)) {
                 continue;
             }
-            deleteRecursively(file);
+            if (file.isFile() && file.getName().endsWith(".tmp")) {
+                deleteRecursively(file);
+                continue;
+            }
+            if (file.lastModified() < cutoff) {
+                deleteRecursively(file);
+            }
         }
     }
 

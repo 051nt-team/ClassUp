@@ -2,9 +2,11 @@ package com.classup.app;
 
 import android.content.Context;
 
+import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginHandle;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
@@ -125,5 +127,25 @@ public class UpdateNotifyPlugin extends Plugin {
     @PluginMethod
     public void openNotificationSettings(PluginCall call) {
         call.resolve(UpdateNotifyScheduler.openNotificationSettings(getContext()));
+    }
+
+    /** App 已在前台时点击更新通知（singleTask onNewIntent）：立即向前端派发事件触发更新弹窗。 */
+    static void dispatchNotificationTap(Bridge bridge) {
+        if (bridge == null) {
+            return;
+        }
+        PluginHandle handle = bridge.getPlugin("UpdateNotify");
+        Plugin instance = handle == null ? null : handle.getInstance();
+        if (instance instanceof UpdateNotifyPlugin) {
+            ((UpdateNotifyPlugin) instance).emitNotificationTap();
+        }
+    }
+
+    private void emitNotificationTap() {
+        Context context = getContext();
+        if (context == null) {
+            return;
+        }
+        notifyListeners("updateNotificationTapped", UpdateNotifyScheduler.buildStatus(context));
     }
 }

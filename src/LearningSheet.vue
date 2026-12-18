@@ -145,7 +145,8 @@ type EmptyMode = '' | 'unsupported' | 'checking' | 'login' | 'syncing' | 'nosync
 const emptyMode = computed<EmptyMode>(() => {
   if (!supported.value) return 'unsupported';
   if (statusLoading.value && !loggedIn.value && !snapshot.value) return 'checking';
-  if (!loggedIn.value) return 'login';
+  // 会话过期但本地仍有缓存快照时保留任务列表可见，上方账号卡引导重新登录
+  if (!loggedIn.value && !hasData.value) return 'login';
   if (syncing.value && !hasData.value) return 'syncing';
   if (!hasData.value) return 'nosync';
   if (!visibleTasks.value.length) return 'filtered';
@@ -244,6 +245,7 @@ function requestClose() {
     confirmingLogout.value = false;
     return;
   }
+  if (props.embedded) return;
   emit('update:open', false);
   emit('close');
 }
@@ -458,9 +460,9 @@ function activate() {
 
 function deactivate() {
   confirmingLogout.value = false;
-  if (!props.embedded) releaseBody();
+  releaseBody();
   stopTicker();
-  if (!props.embedded) unbindKeys();
+  unbindKeys();
 }
 
 watch(
@@ -484,7 +486,7 @@ onBeforeUnmount(() => {
       class="learning-overlay"
       :class="{ embedded }"
       role="presentation"
-      @click.self="requestClose"
+      @click.self="!embedded && requestClose()"
     >
       <section
         class="learning-sheet"

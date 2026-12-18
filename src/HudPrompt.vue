@@ -80,7 +80,7 @@ const emit = defineEmits<{
               :disabled="busy"
               @click="emit('enable', 'custom')"
             >
-              自定义悬浮胶囊
+              {{ !systemSupported && busy ? '正在开启…' : '自定义悬浮胶囊' }}
             </button>
             <button
               v-if="systemSupported"

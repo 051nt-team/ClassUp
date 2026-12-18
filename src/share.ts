@@ -1,12 +1,11 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
+import { ShareTimetableNative } from './share-native';
 
 export * from './share-code';
 
 export interface ShareTimetablePlugin {
   shareText(options: { text: string; title?: string }): Promise<void>;
 }
-
-const ShareTimetable = registerPlugin<ShareTimetablePlugin>('ShareTimetable');
 
 /**
  * 调用系统分享面板分享课表；浏览器预览优先使用 Web Share API。
@@ -17,7 +16,7 @@ export async function shareTimetableText(text: string, title = '分享课表'): 
     throw new Error('当前没有可分享的课程');
   }
   if (Capacitor.isNativePlatform()) {
-    await ShareTimetable.shareText({ text, title });
+    await ShareTimetableNative.shareText({ text, title });
     return;
   }
   if (

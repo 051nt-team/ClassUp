@@ -135,12 +135,16 @@ public class QrScanPlugin extends Plugin {
             }
             try {
                 startActivityForResult(call, scanIntent, CALLBACK_NAME);
+                // Capacitor 在找不到 launcher 时会同步 reject call 而不抛异常；此时立刻复位锁。
+                if (getBridge() == null || getBridge().getSavedCall(call.getCallbackId()) == null) {
+                    scanInFlight.set(false);
+                }
             } catch (RuntimeException error) {
                 // 例如 CaptureActivity 未合并进 Manifest、Activity 生命周期状态异常、
                 // 或 OEM 限制启动相机页面；复位后交给 JS 提示重试。
                 scanInFlight.set(false);
                 Log.w(TAG, "scan: start failed (" + error.getClass().getSimpleName() + ")");
-                call.reject("无法打开扫码页面，请重试", "SCAN_START_FAILED", error);
+                call.reject("无法打开扫码页面，请重试", "SCAN_START_FAILED");
             }
         });
     }

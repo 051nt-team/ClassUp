@@ -88,8 +88,6 @@ export async function migrateReminderSchedules(reminders: Reminder[]): Promise<v
     }
     const permission = await LocalNotifications.checkPermissions();
     if (permission.display !== 'granted') return;
-    const exact = await LocalNotifications.checkExactNotificationSetting();
-    if (exact.exact_alarm !== 'granted') return;
 
     await ensureChannel();
     const now = Date.now();

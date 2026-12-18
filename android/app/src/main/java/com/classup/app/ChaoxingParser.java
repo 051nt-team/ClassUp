@@ -237,24 +237,40 @@ public final class ChaoxingParser {
 
     private static int indexOfIgnoreCase(String haystack, String needle, int from) {
         if (haystack == null || needle == null) return -1;
+        int nLen = needle.length();
+        int hLen = haystack.length();
+        if (nLen == 0) return Math.max(0, Math.min(from, hLen));
         int start = Math.max(0, from);
-        if (start >= haystack.length()) return -1;
-        return haystack.toLowerCase(Locale.ROOT).indexOf(needle.toLowerCase(Locale.ROOT), start);
+        int limit = hLen - nLen;
+        for (int i = start; i <= limit; i++) {
+            if (haystack.regionMatches(true, i, needle, 0, nLen)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static int lastIndexOfIgnoreCase(String haystack, String needle, int from) {
         if (haystack == null || needle == null) return -1;
-        int end = Math.min(haystack.length(), from + needle.length());
-        if (end <= 0) return -1;
-        return haystack.toLowerCase(Locale.ROOT).lastIndexOf(needle.toLowerCase(Locale.ROOT), end);
+        int nLen = needle.length();
+        int hLen = haystack.length();
+        if (nLen == 0) return Math.max(0, Math.min(from, hLen));
+        int start = Math.min(from, hLen - nLen);
+        for (int i = start; i >= 0; i--) {
+            if (haystack.regionMatches(true, i, needle, 0, nLen)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static String decodeUrlAttr(String raw) {
         if (raw == null) return null;
         String s = htmlUnescape(raw).trim();
-        if (s.indexOf('%') >= 0) {
+        // 仅当整条 URL 本身被百分号编码（如 https%3A%2F%2F... 或 %2F...）时才整体解码，
+        // 避免破坏已合法 URL 的查询参数里的 %23 / %26 / %20 / %3D。
+        if (s.matches("(?i)^(?:https?%3A%2F%2F|%2F).*")) {
             try {
-                // 先保护字面量 '+'，避免 URLDecoder 把它解成空格；再解 %XX。
                 s = URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8.name());
             } catch (Exception ignored) {
                 // 非法百分号编码：保留原文，由上层判断是否可用
@@ -310,10 +326,14 @@ public final class ChaoxingParser {
         }
     }
 
-    /** 是否学习通（超星）域名；只对这些域名附带会话 Cookie 或升级 https。 */
+    private static final Pattern STRICT_HOST_PATTERN = Pattern.compile(
+            "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$");
+
+    /** 是否学习通（超星）域名；先做严格 DNS 主机名校验，防止反斜杠/用户信息解析差异绕过。 */
     public static boolean isChaoxingHost(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);
+        if (!STRICT_HOST_PATTERN.matcher(h).matches()) return false;
         return h.equals("chaoxing.com") || h.endsWith(".chaoxing.com")
                 || h.equals("xuexitong.com") || h.endsWith(".xuexitong.com");
     }
@@ -403,13 +423,13 @@ public final class ChaoxingParser {
     }
 
     /** 找出文本中所有完整日期时间；没有 4 位年份时退化为“MM-DD HH:mm”就近补年。 */
-    private static List<DateMatch> findDateMatches(String text, long nowMs) {
+    private static List<DateMatch> findDateMatches(String text, long nowMs, boolean endOfDayDefault) {
         List<DateMatch> out = new ArrayList<>();
         if (text == null || text.isEmpty()) return out;
         Matcher full = FULL_DT_PATTERN.matcher(text);
         while (full.find()) {
             String raw = full.group();
-            LocalDateTime ldt = parseDateTimeValue(raw, nowMs, false);
+            LocalDateTime ldt = parseDateTimeValue(raw, nowMs, endOfDayDefault);
             if (ldt != null) {
                 DateMatch dm = new DateMatch();
                 dm.start = full.start();
@@ -422,7 +442,7 @@ public final class ChaoxingParser {
         Matcher shortM = SHORT_DT_PATTERN.matcher(text);
         while (shortM.find()) {
             String raw = shortM.group();
-            LocalDateTime ldt = parseDateTimeValue(raw, nowMs, false);
+            LocalDateTime ldt = parseDateTimeValue(raw, nowMs, endOfDayDefault);
             if (ldt != null) {
                 DateMatch dm = new DateMatch();
                 dm.start = shortM.start();
@@ -445,12 +465,21 @@ public final class ChaoxingParser {
     private static long parseRemainingMs(String frag) {
         if (frag == null) return 0;
         long ms = 0;
-        Matcher d = Pattern.compile("(\\d+)\\s*天").matcher(frag);
-        if (d.find()) ms += Long.parseLong(d.group(1)) * 24L * 3600L * 1000L;
-        Matcher h = Pattern.compile("(\\d+)\\s*(?:小时|时)").matcher(frag);
-        if (h.find()) ms += Long.parseLong(h.group(1)) * 3600L * 1000L;
-        Matcher mi = Pattern.compile("(\\d+)\\s*(?:分钟|分)").matcher(frag);
-        if (mi.find()) ms += Long.parseLong(mi.group(1)) * 60L * 1000L;
+        Matcher d = Pattern.compile("(\\d{1,4})\\s*天").matcher(frag);
+        if (d.find()) {
+            int days = Math.min(3650, parseIntSafe(d.group(1), 0));
+            ms += days * 24L * 3600L * 1000L;
+        }
+        Matcher h = Pattern.compile("(\\d{1,4})\\s*(?:小时|时)").matcher(frag);
+        if (h.find()) {
+            int hours = Math.min(24 * 365, parseIntSafe(h.group(1), 0));
+            ms += hours * 3600L * 1000L;
+        }
+        Matcher mi = Pattern.compile("(\\d{1,4})\\s*(?:分钟|分)").matcher(frag);
+        if (mi.find()) {
+            int mins = Math.min(60 * 24 * 365, parseIntSafe(mi.group(1), 0));
+            ms += mins * 60L * 1000L;
+        }
         return ms;
     }
 
@@ -485,8 +514,8 @@ public final class ChaoxingParser {
         if (blockText.contains("已过期") || blockText.contains("已截止")) {
             info.expired = true;
         }
-        // 2) 明确的“截止时间：yyyy-MM-dd HH:mm”（或日期后跟“截止”）。
-        List<DateMatch> matches = findDateMatches(blockText, nowMs);
+        // 2) 明确的“截止时间：yyyy-MM-dd HH:mm”（纯日期默认按当天 23:59 截止，避免早过期 24h）。
+        List<DateMatch> matches = findDateMatches(blockText, nowMs, true);
         if (matches.isEmpty()) return info;
         DateMatch chosen = null;
         for (DateMatch dm : matches) {
@@ -505,10 +534,11 @@ public final class ChaoxingParser {
 
     /** 从任意文本里提取“开始 至 结束”时间段；只找到 1 个时间时 endAt 为 null。 */
     private static void applyTimeRange(ExamItem item, String text, long nowMs) {
-        List<DateMatch> matches = findDateMatches(text, nowMs);
-        if (matches.isEmpty()) return;
-        DateMatch start = matches.get(0);
-        DateMatch end = matches.size() >= 2 ? matches.get(1) : null;
+        List<DateMatch> startMatches = findDateMatches(text, nowMs, false);
+        if (startMatches.isEmpty()) return;
+        List<DateMatch> endMatches = findDateMatches(text, nowMs, true);
+        DateMatch start = startMatches.get(0);
+        DateMatch end = endMatches.size() >= 2 ? endMatches.get(1) : null;
         item.startAt = formatIso(start.time);
         item.endAt = end == null ? null : formatIso(end.time);
         int endPos = end == null ? start.end : end.end;
@@ -718,7 +748,7 @@ public final class ChaoxingParser {
         if (foundHref != null && !foundHref.trim().isEmpty()) {
             // 相对 stucoursemiddle 链接在学习通页面里是相对 mooc1 的，不能按 i.chaoxing.com 拼。
             String u = normalizeUrl(foundHref, DEFAULT_MOOC_BASE);
-            if (u != null && u.contains("stucoursemiddle")) return u;
+            if (u != null && u.contains("stucoursemiddle") && isChaoxingUrlHost(u)) return u;
         }
         StringBuilder sb = new StringBuilder();
         sb.append(DEFAULT_MOOC_BASE).append("/visit/stucoursemiddle?courseid=").append(item.courseId)
@@ -753,11 +783,12 @@ public final class ChaoxingParser {
             fillCourseFromQuery(item, q);
             if (item.courseId == null || item.courseId.isEmpty() || item.clazzId == null || item.clazzId.isEmpty()) continue;
             String key = courseKey(item.courseId, item.clazzId);
-            if (byKey.containsKey(key)) continue;
+            CourseItem existing = byKey.get(key);
 
-            String after = html.substring(lm.end(), Math.min(html.length(), lm.end() + 1800));
-            int closeA = indexOfIgnoreCase(after, "</a>", 0);
-            String seg = closeA >= 0 ? after.substring(0, closeA) : after;
+            // 标准学习通双 <a> 课程卡里第一个 <a> 仅包封面图，课名和教师在同 <li> 后续节点中。
+            String after = html.substring(lm.end(), Math.min(html.length(), lm.end() + 2400));
+            int closeLi = indexOfIgnoreCase(after, "</li>", 0);
+            String seg = closeLi >= 0 ? after.substring(0, closeLi) : after;
             String name = titleByClass(seg, "course-name");
             if (name == null) name = titleByClass(seg, "course-title");
             if (name == null) name = titleByClass(seg, "title");
@@ -766,7 +797,8 @@ public final class ChaoxingParser {
                 if (isMeaningfulTitle(anchorTitle)) name = cleanTitle(anchorTitle);
             }
             if (name == null || name.isEmpty()) {
-                String text = stripTags(seg);
+                int closeA = indexOfIgnoreCase(seg, "</a>", 0);
+                String text = stripTags(closeA >= 0 ? seg.substring(0, closeA) : seg);
                 String firstLine = text.length() > 60 ? text.substring(0, 60) : text;
                 name = isMeaningfulTitle(firstLine) ? cleanTitle(firstLine) : "未命名课程";
             }
@@ -774,6 +806,16 @@ public final class ChaoxingParser {
                     teacherFromSegment(seg),
                     titleByClass(seg, "line2"),
                     titleByClass(seg, "teacher"));
+            if (existing != null) {
+                if (("未命名课程".equals(existing.name) || existing.name == null || existing.name.isEmpty())
+                        && !"未命名课程".equals(name)) {
+                    existing.name = name;
+                }
+                if ((existing.teacher == null || existing.teacher.isEmpty()) && !teacher.isEmpty()) {
+                    existing.teacher = teacher;
+                }
+                continue;
+            }
             item.name = name;
             item.teacher = teacher;
             item.id = stableId("course", item.courseId, item.clazzId);
@@ -911,6 +953,15 @@ public final class ChaoxingParser {
      * 只接受明显指向考试列表或带 examId 的链接；全校考试列表（examcode/examlist）
      * 不在此返回（它由插件单独请求一次作为兜底）。
      */
+    private static boolean isChaoxingUrlHost(String url) {
+        try {
+            URL parsed = new URL(url);
+            return isChaoxingHost(parsed.getHost());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public static String extractExamEntryUrl(String html, String defaultBase) {
         if (html == null || html.isEmpty()) return null;
         List<String> candidates = new ArrayList<>();
@@ -920,7 +971,7 @@ public final class ChaoxingParser {
         while (um.find()) candidates.add(um.group());
         for (String raw : candidates) {
             String u = normalizeUrl(raw, defaultBase);
-            if (u == null) continue;
+            if (u == null || !isChaoxingUrlHost(u)) continue;
             String lower = u.toLowerCase(Locale.ROOT);
             if (lower.contains("examcode/examlist")) continue;
             if (lower.contains("exam-list") || lower.contains("examlist") || lower.contains("examid=")
@@ -1010,13 +1061,12 @@ public final class ChaoxingParser {
                 status = kw;
                 break;
             }
-            if (!s.isEmpty() && s.length() <= 20) {
-                status = s;
-                break;
-            }
         }
-        if (status.isEmpty()) status = scanKeyword(blockText, HOMEWORK_STATUS_WORDS);
-        // 若文本只有一个笼统的“待完成/进行中”之外没有状态，就保留课堂页面原样（空串）
+        // 避免把作业标题里的“已完成/已过期”误判成作业状态，先从扫描文本中剔除已提取的标题。
+        String nonTitleText = (!"未命名作业".equals(title) && !title.isEmpty())
+                ? blockText.replace(title, " ")
+                : blockText;
+        if (status.isEmpty()) status = scanKeyword(nonTitleText, HOMEWORK_STATUS_WORDS);
         if (status.isEmpty()) {
             for (String s : statusTexts) {
                 if (!s.isEmpty() && s.length() <= 24 && !s.contains("剩余")) {
@@ -1026,7 +1076,7 @@ public final class ChaoxingParser {
             }
         }
 
-        DueInfo due = extractDue(blockText, nowMs);
+        DueInfo due = extractDue(nonTitleText, nowMs);
         HomeworkItem item = new HomeworkItem();
         item.title = title;
         item.courseName = courseName == null ? "" : courseName;
@@ -1227,7 +1277,7 @@ public final class ChaoxingParser {
                 continue;
             }
             // 至少要有时间或明确考试字样之一；纯导航/按钮块过滤掉
-            List<DateMatch> dms = findDateMatches(blockText, nowMs);
+            List<DateMatch> dms = findDateMatches(blockText, nowMs, false);
             if (dms.isEmpty() && !blockText.contains("考试") && !blockText.contains("时长")) continue;
 
             ExamItem item = new ExamItem();
@@ -1349,8 +1399,8 @@ public final class ChaoxingParser {
             for (int i = timeIdx + 1; i < cells.size(); i += 1) {
                 String c = cells.get(i);
                 if (c.isEmpty()) continue;
-                if (c.matches("^[-—–/\\\\s]+$")) continue; // 占位符“-”不算状态/方式
-                if (duration.isEmpty() && (c.matches("^\\d+\\s*(?:分钟|min|小时|分)?$") || c.matches("^\\d+\\s*分钟$"))) {
+                if (c.matches("^[-—–/\\s]+$")) continue; // 占位符“-”不算状态/方式
+                if (duration.isEmpty() && c.matches("^\\d+\\s*(?:分钟|min|小时)$")) {
                     duration = c;
                     continue;
                 }

@@ -283,7 +283,7 @@ public final class WidgetRecompute {
         String emptyText;
         if (total == 0) {
             // 新 payload 里空课原因由前端写入 emptyText（“今天没有课”/“不在教学周内”）。
-            String provided = parsed.data.optString("emptyText", "");
+            String provided = optText(parsed.data, "emptyText", "");
             emptyText = provided.isEmpty() ? TEXT_EMPTY_DEFAULT : provided;
         } else if (remaining == 0) {
             emptyText = TEXT_ALL_DONE;
@@ -291,7 +291,7 @@ public final class WidgetRecompute {
             emptyText = "";
         }
 
-        String weekLabel = parsed.data.optString("weekLabel", "");
+        String weekLabel = optText(parsed.data, "weekLabel", "");
         String weekText = weekLabel.isEmpty() ? TEXT_WEEK_UNSET : weekLabel;
 
         return new RenderModel(
@@ -316,9 +316,9 @@ public final class WidgetRecompute {
      * 旧 payload 没有完整日期，无法判断是否跨日；这是兼容旧数据的已知限制。
      */
     private static RenderModel legacyModel(Calendar cal, JSONObject data, int legacyProgress) {
-        String weekday = data.optString("weekday", "");
-        String rawDate = data.optString("date", "");
-        String dateLabel = data.optString("dateLabel", "");
+        String weekday = optText(data, "weekday", "");
+        String rawDate = optText(data, "date", "");
+        String dateLabel = optText(data, "dateLabel", "");
         String displayDate = !dateLabel.isEmpty()
             ? dateLabel
             : isIsoDate(rawDate)
@@ -332,9 +332,9 @@ public final class WidgetRecompute {
             dateText = "ClassUp";
         }
 
-        String weekLabel = data.optString("weekLabel", "");
+        String weekLabel = optText(data, "weekLabel", "");
         String weekText = weekLabel.isEmpty() ? TEXT_WEEK_UNSET : weekLabel;
-        String emptyText = data.optString("emptyText", TEXT_NO_DATA);
+        String emptyText = optText(data, "emptyText", TEXT_NO_DATA);
         if (emptyText.isEmpty()) {
             emptyText = TEXT_EMPTY_DEFAULT;
         }
@@ -351,11 +351,11 @@ public final class WidgetRecompute {
                 if (course == null) {
                     continue;
                 }
-                String group = course.optString("group", "");
-                String name = course.optString("name", "");
-                String time = course.optString("time", "");
-                String room = course.optString("room", "");
-                String status = course.optString("status", "upcoming");
+                String group = optText(course, "group", "");
+                String name = optText(course, "name", "");
+                String time = optText(course, "time", "");
+                String room = optText(course, "room", "");
+                String status = optText(course, "status", "upcoming");
                 // 旧版只在“进行中”前加前缀；未开始课程没有前缀，保持旧观感。
                 StringBuilder meta = new StringBuilder();
                 if ("ongoing".equals(status)) {
@@ -500,7 +500,7 @@ public final class WidgetRecompute {
             data = new JSONObject();
         }
         ParsedPayload parsed = new ParsedPayload(data);
-        String isoDate = data.optString("date", "");
+        String isoDate = optText(data, "date", "");
         if (!isIsoDate(isoDate)) {
             // 旧 payload：date 是 MM/DD（或缺失），没有可靠完整日期，走旧字段回退。
             return parsed;
@@ -523,10 +523,10 @@ public final class WidgetRecompute {
             if (start < 0 || end < 0 || start > end || end > MAX_MINUTES_OF_DAY) {
                 continue;
             }
-            String name = item.optString("name", "");
-            String room = item.optString("room", "");
-            String group = item.optString("group", "");
-            String time = item.optString("time", "");
+            String name = optText(item, "name", "");
+            String room = optText(item, "room", "");
+            String group = optText(item, "group", "");
+            String time = optText(item, "time", "");
             if (time.isEmpty()) {
                 time = formatClock(start) + "–" + formatClock(end);
             }
@@ -541,6 +541,15 @@ public final class WidgetRecompute {
         parsed.isoDate = isoDate;
         parsed.courses = courses;
         return parsed;
+    }
+
+    /** 规避 Android org.json.JSONObject.optString 遇到 JSON null 返回字面量 "null" 的坑。 */
+    private static String optText(JSONObject obj, String key, String fallback) {
+        if (obj == null || obj.isNull(key)) {
+            return fallback;
+        }
+        String value = obj.optString(key, fallback);
+        return value == null ? fallback : value;
     }
 
     /** 只接受 JSON 数字（避免字符串/布尔被 optInt 静默转成 0 后误判为合法课程）。 */

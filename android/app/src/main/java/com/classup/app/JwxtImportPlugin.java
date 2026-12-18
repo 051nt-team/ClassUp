@@ -60,6 +60,16 @@ public class JwxtImportPlugin extends Plugin {
     private static final String AUTH_ORIGIN = "https://auth.xupt.edu.cn";
     private static final String AUTH_BASE = AUTH_ORIGIN + "/esc-sso";
     private static final int TIMEOUT_MS = 20000;
+    private static final int MAX_BODY_BYTES = 5 * 1024 * 1024;
+    private final java.util.concurrent.atomic.AtomicBoolean importing =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static final class ImportException extends IOException {
+        private static final long serialVersionUID = 1L;
+        ImportException(String message) {
+            super(message);
+        }
+    }
 
     @PluginMethod
     public void importTimetable(PluginCall call) {
@@ -67,6 +77,10 @@ public class JwxtImportPlugin extends Plugin {
         final String password = call.getString("password");
         if (username == null || username.trim().isEmpty() || password == null || password.isEmpty()) {
             call.reject("请填写学号和密码");
+            return;
+        }
+        if (!importing.compareAndSet(false, true)) {
+            call.reject("正在导入课表，请稍候");
             return;
         }
 
@@ -79,20 +93,24 @@ public class JwxtImportPlugin extends Plugin {
                 ret.put("data", kb);
                 call.resolve(ret);
             } catch (Exception e) {
-                String message = e.getMessage();
-                // 将底层网络/SSL/JSON 异常归一为可展示的提示；其他业务异常（如“登录失败”）
-                // 在 fetchTimetable 内已经抛出中文消息，这里保留原消息。
-                if (e instanceof java.net.UnknownHostException
+                String message;
+                if (e instanceof ImportException) {
+                    message = e.getMessage();
+                } else if (e instanceof java.net.UnknownHostException
                         || e instanceof java.net.SocketTimeoutException
                         || e instanceof java.net.ConnectException
                         || e instanceof javax.net.ssl.SSLException) {
                     message = "网络连接失败，请检查网络后重试";
                 } else if (e instanceof JSONException) {
                     message = "教务系统返回数据异常，请稍后重试";
+                } else {
+                    message = "导入失败，请稍后重试";
                 }
                 call.reject(message == null || message.isEmpty() ? "导入失败，请稍后重试" : message);
+            } finally {
+                importing.set(false);
             }
-        }).start();
+        }, "classup-jwxt-import").start();
     }
 
     private String fetchTimetable(String username, String password) throws Exception {
@@ -104,7 +122,7 @@ public class JwxtImportPlugin extends Plugin {
         // 并记录最终登录页 URL 作为后续请求的 Referer。
         HttpResult landing = follow(JW_BASE + "/sso/xiyoulogin", jar);
         if (!landing.url.startsWith(AUTH_ORIGIN + "/esc-sso/login")) {
-            throw new IOException("统一身份认证页面异常，请稍后重试");
+            throw new ImportException("统一身份认证页面异常，请稍后重试");
         }
         String loginPageUrl = landing.url;
 
@@ -114,7 +132,7 @@ public class JwxtImportPlugin extends Plugin {
         policyHeaders.put("Referer", loginPageUrl);
         HttpResult policyRes = request(AUTH_BASE + "/api/v3/auth/policy", "GET", policyHeaders, null, jar);
         if (policyRes.status != 200) {
-            throw new IOException("获取登录配置失败");
+            throw new ImportException("获取登录配置失败");
         }
         JSONObject policy = new JSONObject(policyRes.body);
         JSONObject param = policy.getJSONObject("data").getJSONObject("param");
@@ -139,23 +157,23 @@ public class JwxtImportPlugin extends Plugin {
         loginHeaders.put("Referer", loginPageUrl);
         HttpResult loginRes = request(AUTH_BASE + "/api/v3/auth/doLogin", "POST", loginHeaders, payload.toString(), jar);
         if (loginRes.status != 200) {
-            throw new IOException("登录请求失败");
+            throw new ImportException("登录请求失败");
         }
         JSONObject loginJson = new JSONObject(loginRes.body);
-        if (!"0".equals(loginJson.optString("code"))) {
-            String serverMsg = loginJson.optString("msg");
-            throw new IOException(serverMsg.isEmpty() ? "登录失败，请检查学号和密码" : serverMsg);
+        if (!"0".equals(optStringSafe(loginJson, "code"))) {
+            String serverMsg = optStringSafe(loginJson, "msg");
+            throw new ImportException(serverMsg.isEmpty() ? "登录失败，请检查学号和密码" : serverMsg);
         }
         JSONObject loginData = loginJson.optJSONObject("data");
-        String redirect = loginData == null ? "" : loginData.optString("redirect");
+        String redirect = optStringSafe(loginData, "redirect");
         if (redirect.isEmpty()) {
-            throw new IOException("登录未成功，请稍后重试");
+            throw new ImportException("登录未成功，请稍后重试");
         }
 
-        // 4. 跟随 SSO 回调进入教务系统；最终落在 /jwglxt/ 且不是登录跳转页才视为成功。
+        // 4. 跟随 SSO 回调进入教务系统；最终落在教务域名的 /jwglxt/ 且不是登录跳转页才视为成功。
         HttpResult afterLogin = follow(new URL(new URL(AUTH_ORIGIN), redirect).toString(), jar);
-        if (!afterLogin.url.contains("/jwglxt/") || afterLogin.url.contains("login_slogin")) {
-            throw new IOException("登录未成功，请稍后重试");
+        if (!afterLogin.url.startsWith(JW_BASE + "/jwglxt/") || afterLogin.url.contains("login_slogin")) {
+            throw new ImportException("登录未成功，请稍后重试");
         }
 
         // 5. 读取个人课表查询页面中的当前学年、学期默认值。
@@ -218,35 +236,73 @@ public class JwxtImportPlugin extends Plugin {
         return Base64.encodeToString(cipher.doFinal(password.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
     }
 
+    private static String optStringSafe(JSONObject obj, String key) {
+        if (obj == null || obj.isNull(key)) {
+            return "";
+        }
+        String value = obj.optString(key, "");
+        return value == null ? "" : value.trim();
+    }
+
+    private static String validateAllowedUrl(String rawUrl) throws IOException {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            throw new ImportException("教务跳转地址异常");
+        }
+        String trimmed = rawUrl.trim();
+        URL parsed = new URL(trimmed);
+        String scheme = parsed.getProtocol() == null ? "" : parsed.getProtocol().toLowerCase(java.util.Locale.ROOT);
+        String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(java.util.Locale.ROOT);
+        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            throw new ImportException("教务跳转协议异常");
+        }
+        if (!"auth.xupt.edu.cn".equals(host) && !"zfjw.xupt.edu.cn".equals(host)) {
+            throw new ImportException("已拦截非学校教务/认证站点跳转");
+        }
+        if ("http".equals(scheme)) {
+            return "https://" + trimmed.substring("http://".length());
+        }
+        return trimmed;
+    }
+
     private static String selectedOption(String html, String id) {
-        // 轻量 HTML 正则提取，只匹配教务系统当前“选中 option”的固定写法。
-        // 这是本插件最脆弱的部分：若学校改用前端框架渲染/属性顺序变化，需要更新正则。
-        // 引入 Jsoup 会更稳但增加依赖体积；权衡后保留正则，并由上层在解析失败时走日期兜底。
         Pattern selectPattern = Pattern.compile(
-                "<select[^>]*id=\"" + Pattern.quote(id) + "\"[^>]*>([\\s\\S]*?)</select>",
+                "<select[^>]*id\\s*=\\s*[\"']" + Pattern.quote(id) + "[\"'][^>]*>([\\s\\S]*?)</select>",
                 Pattern.CASE_INSENSITIVE);
         Matcher selectMatcher = selectPattern.matcher(html);
         if (!selectMatcher.find()) return null;
-        Matcher optionMatcher = Pattern.compile(
-                "<option[^>]*value=\"([^\"]+)\"[^>]*selected",
-                Pattern.CASE_INSENSITIVE).matcher(selectMatcher.group(1));
-        return optionMatcher.find() ? optionMatcher.group(1) : null;
+        String inner = selectMatcher.group(1);
+        Matcher optionTag = Pattern.compile("<option\\b([^>]*)>", Pattern.CASE_INSENSITIVE).matcher(inner);
+        while (optionTag.find()) {
+            String attrs = optionTag.group(1);
+            if (!Pattern.compile("\\bselected\\b", Pattern.CASE_INSENSITIVE).matcher(attrs).find()) {
+                continue;
+            }
+            Matcher valueMatcher = Pattern.compile(
+                    "\\bvalue\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+                    Pattern.CASE_INSENSITIVE).matcher(attrs);
+            if (valueMatcher.find()) {
+                String v = valueMatcher.group(1) != null
+                        ? valueMatcher.group(1)
+                        : (valueMatcher.group(2) != null ? valueMatcher.group(2) : valueMatcher.group(3));
+                if (v != null && !v.isEmpty()) return v;
+            }
+        }
+        return null;
     }
 
     private HttpResult follow(String url, CookieJar jar) throws IOException {
-        // 手动跟随最多 15 跳；防止异常站点造成无限重定向。相对 Location 用 new URL(base, loc)
-        // 解析，保证 SSO 与教务系统之间的跨域跳转都能被正确跟踪。
-        String current = url;
+        String current = validateAllowedUrl(url);
         for (int i = 0; i < 15; i += 1) {
             HttpResult result = request(current, "GET", null, null, jar);
-            if (result.status >= 300 && result.status < 400 && result.location != null) {
-                current = new URL(new URL(current), result.location).toString();
+            if (result.status >= 300 && result.status < 400
+                    && result.location != null && !result.location.trim().isEmpty()) {
+                current = validateAllowedUrl(new URL(new URL(current), result.location.trim()).toString());
                 continue;
             }
             result.url = current;
             return result;
         }
-        throw new IOException("登录跳转次数过多");
+        throw new ImportException("登录跳转次数过多");
     }
 
     private HttpResult request(
@@ -255,61 +311,65 @@ public class JwxtImportPlugin extends Plugin {
             Map<String, String> headers,
             String body,
             CookieJar jar) throws IOException {
-        // 使用 HttpURLConnection 而非 OkHttp：不引入额外依赖；每次请求独立连接、独立超时。
-        // 关闭自动重定向（setInstanceFollowRedirects(false)）以便在 follow() 中手动收集 cookie。
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(TIMEOUT_MS);
-        conn.setReadTimeout(TIMEOUT_MS);
-        conn.setRequestMethod(method);
-        conn.setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36 ClassUp/0.1");
+        String safeUrl = validateAllowedUrl(url);
+        URL parsedUrl = new URL(safeUrl);
+        HttpURLConnection conn = (HttpURLConnection) parsedUrl.openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(TIMEOUT_MS);
+            conn.setRequestMethod(method);
+            conn.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36 ClassUp/0.1");
 
-        String host = new URL(url).getHost();
-        String cookie = jar.header(host);
-        if (!cookie.isEmpty()) {
-            conn.setRequestProperty("Cookie", cookie);
-        }
-        if (headers != null) {
-            for (Map.Entry<String, String> entry : headers.entrySet()) {
-                if (entry.getValue() != null) {
-                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+            String host = parsedUrl.getHost().toLowerCase(java.util.Locale.ROOT);
+            String cookie = jar.header(host);
+            if (!cookie.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookie);
+            }
+            if (headers != null) {
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    if (entry.getValue() != null) {
+                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    }
                 }
             }
-        }
-        if (body != null) {
-            conn.setDoOutput(true);
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(bytes);
+            if (body != null) {
+                conn.setDoOutput(true);
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                }
             }
-        }
 
-        // 读写超时各 20 秒，避免学校服务异常时线程永久挂起；错误响应也读取 body，便于上层
-        // 给出更准确的提示（同时确保连接可以被释放）。
-        int status = conn.getResponseCode();
-        jar.store(host, conn);
-        InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        String responseBody = readStream(stream);
-        String location = conn.getHeaderField("Location");
-        conn.disconnect();
-        HttpResult result = new HttpResult();
-        result.status = status;
-        result.location = location;
-        result.body = responseBody;
-        result.url = url;
-        return result;
+            int status = conn.getResponseCode();
+            jar.store(host, conn);
+            InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String responseBody = readStream(stream);
+            String location = conn.getHeaderField("Location");
+            HttpResult result = new HttpResult();
+            result.status = status;
+            result.location = location;
+            result.body = responseBody;
+            result.url = safeUrl;
+            return result;
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static String readStream(InputStream stream) throws IOException {
-        // 教务返回的课表 JSON 可能较大，用 4 KB 缓冲区循环读取，避免一次性按 Content-Length
-        // 预分配不可信的大内存；流在 try-with-resources 中关闭，防止连接泄漏。
         if (stream == null) return "";
         try (InputStream input = stream; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
+            int total = 0;
             int read;
             while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > MAX_BODY_BYTES) {
+                    throw new ImportException("教务系统响应内容过大，请稍后重试");
+                }
                 out.write(buffer, 0, read);
             }
             return out.toString(StandardCharsets.UTF_8.name());

@@ -33,7 +33,12 @@ import java.net.URI;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -83,6 +88,10 @@ final class UpdateNotifyScheduler {
 
     /** 自定义检查 action：由显式 PendingIntent 触发，包内语义，不需要 Manifest intent-filter。 */
     static final String ACTION_CHECK = "com.classup.app.action.UPDATE_CHECK";
+    /** 点击更新通知启动/唤回 MainActivity 时携带的标记。 */
+    static final String EXTRA_OPEN_UPDATE = "classup_open_update";
+
+    private static final AtomicBoolean CHECK_IN_FLIGHT = new AtomicBoolean(false);
 
     static final String PREFS_NAME = "classup_update_notify";
     static final String KEY_ENABLED = "enabled";
@@ -117,8 +126,11 @@ final class UpdateNotifyScheduler {
     /** GitHub 官方接口；固定常量，插件不接收外部 URL，避免被复用时变成任意请求器。 */
     static final String API_URL = "https://api.github.com/repos/051nt-team/ClassUp/releases/latest";
 
-    /** 连接与读取超时各 15 秒：足够慢速网络完成一次小 GET，又不会把广播拖到 ANR。 */
-    private static final int TIMEOUT_MS = 15_000;
+    /** 手动 checkNow 连接/读取超时；广播 Receiver 模式使用更短的硬预算避免触发 10s Broadcast ANR。 */
+    private static final int TIMEOUT_MS = 10_000;
+    private static final int BROADCAST_CONNECT_TIMEOUT_MS = 3_500;
+    private static final int BROADCAST_READ_TIMEOUT_MS = 3_500;
+    static final long BROADCAST_DEADLINE_MS = 7_500L;
 
     /** 响应体上限：正常 Release JSON 只有几十 KB；超过即视为异常，防止异常响应占用内存。 */
     private static final int MAX_BODY_BYTES = 256 * 1024;
@@ -139,7 +151,10 @@ final class UpdateNotifyScheduler {
     private static final int REQUEST_CODE_ALARM = 0x554E414C; // "UNAL"
     private static final int REQUEST_CODE_LAUNCH = 0x554E4C4E; // "UNLN"
 
-    private static final Pattern VERSION_NUMBER = Pattern.compile("\\d+(?:\\.\\d+)*");
+    private static final Pattern VERSION_NUMBER = Pattern.compile(
+        "(?i)(?:^|[^a-z0-9])v?(\\d+(?:\\.\\d+)+)(?:-([0-9a-z.-]+))?"
+    );
+    private static final Pattern VERSION_FALLBACK = Pattern.compile("\\d+(?:\\.\\d+)*");
     private static final Pattern MD_CODE_FENCE = Pattern.compile("```[a-zA-Z0-9+#._-]*");
     private static final Pattern MD_IMAGE = Pattern.compile("!\\[[^\\]]*\\]\\([^)]*\\)");
     private static final Pattern MD_LINK = Pattern.compile("\\[([^\\]]*)\\]\\([^)]*\\)");
@@ -190,22 +205,34 @@ final class UpdateNotifyScheduler {
     }
 
     /**
-     * 当前 App 版本：优先用 JS 通过 {@code configure} 写入的值（前端最清楚自己在跑哪个版本），
-     * 缺失时回退到系统记录的 versionName，避免「当前版本为 0」导致把已安装版本也当更新推送。
+     * 当前 App 版本：读取 PackageInfo.versionName 与配置版本，若安装包版本严格更新（APK 覆盖升级后
+     * 尚未打开 App）则优先使用 PackageInfo.versionName，避免旧偏好把已装版本误报为新版本。
      */
     static String currentVersion(Context context) {
         String saved = prefs(context).getString(KEY_CURRENT_VERSION, "");
-        if (saved != null && !saved.trim().isEmpty()) {
-            return saved.trim();
-        }
+        String savedTrim = saved == null ? "" : saved.trim();
+        String pkgVersion = "";
         try {
             PackageManager manager = context.getPackageManager();
             PackageInfo info = manager.getPackageInfo(context.getPackageName(), 0);
-            String versionName = info == null ? null : info.versionName;
-            return versionName == null ? "" : versionName.trim();
+            if (info != null && info.versionName != null) {
+                pkgVersion = info.versionName.trim();
+            }
         } catch (Exception ignored) {
-            return "";
+            pkgVersion = "";
         }
+        if (!pkgVersion.isEmpty() && (savedTrim.isEmpty() || compareVersions(pkgVersion, savedTrim) > 0)) {
+            return pkgVersion;
+        }
+        return !savedTrim.isEmpty() ? savedTrim : pkgVersion;
+    }
+
+    /** 覆盖安装后清理可能滞后的版本号偏好，下次读取立即使用新 APK 的 versionName。 */
+    static void onPackageReplaced(Context context) {
+        if (context == null) {
+            return;
+        }
+        prefs(context).edit().remove(KEY_CURRENT_VERSION).apply();
     }
 
     // ---------------------------------------------------------------------
@@ -287,13 +314,10 @@ final class UpdateNotifyScheduler {
         } else {
             triggerAt = now + intervalMillis(context);
         }
-        // 限流退避期内不安排更早的检查（手动/后台都等退避结束）
-        long backoffUntil = prefs(context).getLong(KEY_BACKOFF_UNTIL, 0L);
+        // 限流退避期内不安排更早的检查（手动/后台都等退避结束）；时钟回拨时夹回上限
+        long backoffUntil = sanitizeBackoffUntil(context, now);
         if (backoffUntil > triggerAt) {
             triggerAt = backoffUntil;
-        }
-        if (backoffUntil > 0L && backoffUntil <= now) {
-            prefs(context).edit().putLong(KEY_BACKOFF_UNTIL, 0L).apply();
         }
         armAlarm(context, triggerAt);
     }
@@ -309,14 +333,29 @@ final class UpdateNotifyScheduler {
         }
         long now = System.currentTimeMillis();
         long target = now + intervalMillis(context);
-        long backoffUntil = prefs(context).getLong(KEY_BACKOFF_UNTIL, 0L);
+        long backoffUntil = sanitizeBackoffUntil(context, now);
         if (backoffUntil > target) {
             target = backoffUntil;
         }
-        if (backoffUntil > 0L && backoffUntil <= now) {
-            prefs(context).edit().putLong(KEY_BACKOFF_UNTIL, 0L).apply();
-        }
         armAlarm(context, target);
+    }
+
+    private static long sanitizeBackoffUntil(Context context, long now) {
+        SharedPreferences prefs = prefs(context);
+        long backoffUntil = prefs.getLong(KEY_BACKOFF_UNTIL, 0L);
+        if (backoffUntil <= 0L) {
+            return 0L;
+        }
+        if (backoffUntil <= now) {
+            prefs.edit().putLong(KEY_BACKOFF_UNTIL, 0L).apply();
+            return 0L;
+        }
+        long maxAllowed = now + RATE_LIMIT_MAX_BACKOFF_MS;
+        if (backoffUntil > maxAllowed) {
+            prefs.edit().putLong(KEY_BACKOFF_UNTIL, maxAllowed).apply();
+            return maxAllowed;
+        }
+        return backoffUntil;
     }
 
     /** 取消待触发的检查闹钟（用户关闭开关），并把 nextCheckAt 清零，让状态显示「无」。 */
@@ -391,6 +430,7 @@ final class UpdateNotifyScheduler {
         Intent intent = new Intent(context, MainActivity.class);
         intent.setAction(Intent.ACTION_MAIN);
         intent.addCategory(Intent.CATEGORY_LAUNCHER);
+        intent.putExtra(EXTRA_OPEN_UPDATE, true);
         intent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -417,31 +457,58 @@ final class UpdateNotifyScheduler {
      * 与插件都直接使用同一个结果结构。</p>
      */
     static JSObject runCheck(Context context) {
+        return runCheck(context, false, null);
+    }
+
+    static JSObject runCheck(
+        Context context,
+        boolean fromReceiver,
+        AtomicReference<HttpURLConnection> activeConnectionRef
+    ) {
         JSObject result = new JSObject();
         result.put("hasUpdate", false);
         if (context == null) {
             result.put("error", "检查更新失败");
             return result;
         }
+        if (fromReceiver && !isEnabled(context)) {
+            cancel(context);
+            return result;
+        }
+        if (!CHECK_IN_FLIGHT.compareAndSet(false, true)) {
+            result.put("error", "正在检查更新，请稍候");
+            return result;
+        }
 
         SharedPreferences prefs = prefs(context);
         String current = currentVersion(context);
+        boolean didNetworkRequest = false;
         try {
+            if (fromReceiver) {
+                // 先重排下一次闹钟再发起网络请求：即使在弱网被系统终止，后台检查链路也不断。
+                scheduleNext(context);
+            }
             long before = System.currentTimeMillis();
-            // 限流退避期内不再联网（后台/手动 checkNow 都走这里）
-            long backoffUntil = prefs.getLong(KEY_BACKOFF_UNTIL, 0L);
+            long backoffUntil = sanitizeBackoffUntil(context, before);
             if (backoffUntil > before) {
                 result.put("error", "更新接口访问过于频繁，请稍后再试");
                 return result;
             }
-            // 最小检查间隔：防止手动连点/多条链路在同一时刻重复请求 GitHub
             long lastCheck = prefs.getLong(KEY_LAST_CHECK_AT, 0L);
+            if (lastCheck > before) {
+                // 系统时钟回拨：重置过期时间戳，避免永久锁死检查冷却。
+                prefs.edit().putLong(KEY_LAST_CHECK_AT, 0L).apply();
+                lastCheck = 0L;
+            }
             if (lastCheck > 0L && before - lastCheck < MIN_CHECK_GAP_MS) {
                 result.put("error", "检查过于频繁，请稍后再试");
                 return result;
             }
+            didNetworkRequest = true;
             Log.d(TAG, "check start");
-            ReleaseInfo release = fetchLatestRelease(context);
+            int connectMs = fromReceiver ? BROADCAST_CONNECT_TIMEOUT_MS : TIMEOUT_MS;
+            int readMs = fromReceiver ? BROADCAST_READ_TIMEOUT_MS : TIMEOUT_MS;
+            ReleaseInfo release = fetchLatestRelease(context, connectMs, readMs, activeConnectionRef);
             long now = System.currentTimeMillis();
             prefs
                 .edit()
@@ -462,8 +529,6 @@ final class UpdateNotifyScheduler {
                 return result;
             }
 
-            // 同一版本只通知一次：用户划掉/不理会通知后，下一次检查不会再骚扰；
-            // 只有出现更高的版本号才会再次通知。
             String notifiedVersion = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
             if (release.version.equals(notifiedVersion)) {
                 Log.d(TAG, "check done: already notified");
@@ -473,59 +538,77 @@ final class UpdateNotifyScheduler {
                 prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, release.version).apply();
                 Log.d(TAG, "check done: notified");
             } else {
-                // 通知权限被关闭：不记录 lastNotifiedVersion，等用户开启后仍能收到提醒。
                 Log.d(TAG, "check done: notify skipped");
             }
             return result;
         } catch (Exception error) {
             String message = describeError(error);
             boolean rateLimited = error instanceof RateLimitFailure;
-            prefs
-                .edit()
-                .putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis())
-                .putString(KEY_LAST_ERROR, message)
-                .apply();
-            if (rateLimited) {
-                prefs
-                    .edit()
-                    .putLong(KEY_BACKOFF_UNTIL, ((RateLimitFailure) error).retryAt)
-                    .apply();
+            boolean localNetworkFailure = isLocalNetworkFailure(error);
+            SharedPreferences.Editor editor = prefs.edit().putString(KEY_LAST_ERROR, message);
+            // 纯断网/DNS/超时不写入 5 分钟冷却时间戳，用户恢复网络后可立即手动重试。
+            if (!localNetworkFailure) {
+                editor.putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis());
             }
+            if (rateLimited) {
+                editor.putLong(KEY_BACKOFF_UNTIL, ((RateLimitFailure) error).retryAt);
+            }
+            editor.apply();
             result.put("error", message);
-            // 只打印异常类名：响应正文、URL 参数等都不进日志。
             Log.w(TAG, "check failed: " + error.getClass().getSimpleName());
             return result;
         } finally {
-            // 成功、失败、以及上面的提前 return 都会走到这里：后台检查链路永不断。
-            scheduleNext(context);
+            try {
+                // 仅当实际发起了检查或是后台闹钟唤醒时刷新排程（包含更新退避时间），
+                // 手动 checkNow 命中冷却提前返回时不把已有后台闹钟整体推后。
+                if (fromReceiver || didNetworkRequest) {
+                    scheduleNext(context);
+                }
+            } finally {
+                CHECK_IN_FLIGHT.set(false);
+            }
         }
     }
 
+    private static boolean isLocalNetworkFailure(Exception error) {
+        return (
+            error instanceof UnknownHostException ||
+            error instanceof ConnectException ||
+            error instanceof SocketTimeoutException ||
+            error instanceof SSLException
+        );
+    }
+
     /** 一次 GET + JSON 解析；只访问固定的 {@link #API_URL}。 */
-    private static ReleaseInfo fetchLatestRelease(Context context) throws Exception {
+    private static ReleaseInfo fetchLatestRelease(
+        Context context,
+        int connectTimeoutMs,
+        int readTimeoutMs,
+        AtomicReference<HttpURLConnection> activeConnectionRef
+    ) throws Exception {
         String current = currentVersion(context);
         String userAgent = current.isEmpty()
             ? "ClassUp (Android)"
             : "ClassUp/" + current + " (Android)";
         HttpURLConnection connection = null;
         try {
-            // 用 URI → URL 转换而不是 new URL(String)：后者在较新的 JDK/Android SDK 里已标记过时，
-            // 而且 URI 会顺便校验这个常量地址的合法性（失败时抛 IllegalArgumentException）。
             URL url = URI.create(API_URL).toURL();
             connection = (HttpURLConnection) url.openConnection();
+            if (activeConnectionRef != null) {
+                activeConnectionRef.set(connection);
+            }
             connection.setRequestMethod("GET");
-            connection.setConnectTimeout(TIMEOUT_MS);
-            connection.setReadTimeout(TIMEOUT_MS);
+            connection.setConnectTimeout(connectTimeoutMs);
+            connection.setReadTimeout(readTimeoutMs);
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(true);
-            // GitHub API 要求带 User-Agent；UA 只含版本号，不含设备或账号信息。
             connection.setRequestProperty("User-Agent", userAgent);
             connection.setRequestProperty("Accept", "application/vnd.github+json");
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
             connection.setRequestProperty("Cache-Control", "no-cache");
 
             int status = connection.getResponseCode();
-            if (status == 403 || status == 429) {
+            if (status == 429 || (status == 403 && isRateLimitResponse(connection))) {
                 throw new RateLimitFailure(statusError(status), rateLimitRetryAt(connection));
             }
             if (status != 200) {
@@ -537,43 +620,81 @@ final class UpdateNotifyScheduler {
             }
             return parseRelease(body);
         } finally {
+            if (activeConnectionRef != null) {
+                activeConnectionRef.compareAndSet(connection, null);
+            }
             if (connection != null) {
                 try {
                     connection.disconnect();
                 } catch (Exception ignored) {
-                    // 断开失败无需处理，连接会被 GC/连接池回收。
+                    // 忽略。
                 }
             }
         }
     }
 
+    private static boolean isRateLimitResponse(HttpURLConnection connection) {
+        String retryAfter = connection.getHeaderField("Retry-After");
+        if (retryAfter != null && !retryAfter.trim().isEmpty()) {
+            return true;
+        }
+        String remaining = connection.getHeaderField("X-RateLimit-Remaining");
+        return "0".equals(remaining == null ? "" : remaining.trim());
+    }
+
     /**
      * 根据 GitHub 响应头计算限流退避截止时间：
-     * Retry-After（秒）优先，其次 X-RateLimit-Reset（UTC epoch 秒），都没有则 1 小时；
-     * 结果夹在 [1 分钟, 6 小时]；与前端 src/update-core.ts 的规则保持一致。
+     * Retry-After（秒或 HTTP-date）优先，其次 X-RateLimit-Reset（按服务端 Date 修正时钟偏差），
+     * 都没有则 1 小时；结果夹在 [1 分钟, 6 小时]。
      */
     private static long rateLimitRetryAt(HttpURLConnection connection) {
         long now = System.currentTimeMillis();
-        long retryAt = now + RATE_LIMIT_DEFAULT_BACKOFF_MS;
-        try {
-            String retryAfter = connection.getHeaderField("Retry-After");
-            if (retryAfter != null) {
-                long seconds = Long.parseLong(retryAfter.trim());
+        Long resolved = null;
+        String retryAfter = connection.getHeaderField("Retry-After");
+        if (retryAfter != null && !retryAfter.trim().isEmpty()) {
+            String trimmed = retryAfter.trim();
+            try {
+                long seconds = Long.parseLong(trimmed);
                 if (seconds > 0L) {
-                    retryAt = now + seconds * 1000L;
+                    resolved = now + seconds * 1000L;
                 }
-            } else {
-                String reset = connection.getHeaderField("X-RateLimit-Reset");
-                if (reset != null) {
-                    long epochSeconds = Long.parseLong(reset.trim());
-                    if (epochSeconds > 0L) {
-                        retryAt = epochSeconds * 1000L;
+            } catch (NumberFormatException notSeconds) {
+                try {
+                    SimpleDateFormat fmt = new SimpleDateFormat(
+                        "EEE, dd MMM yyyy HH:mm:ss z",
+                        Locale.US
+                    );
+                    Date parsedDate = fmt.parse(trimmed);
+                    if (parsedDate != null) {
+                        long serverNow = connection.getDate();
+                        long base = serverNow > 0L ? serverNow : now;
+                        long delta = parsedDate.getTime() - base;
+                        if (delta > 0L) {
+                            resolved = now + delta;
+                        }
                     }
+                } catch (Exception ignored) {
+                    // 退回到 X-RateLimit-Reset
                 }
             }
-        } catch (Exception ignored) {
-            // 响应头缺失/格式异常：使用默认退避
         }
+        if (resolved == null) {
+            String reset = connection.getHeaderField("X-RateLimit-Reset");
+            if (reset != null && !reset.trim().isEmpty()) {
+                try {
+                    long epochSeconds = Long.parseLong(reset.trim());
+                    if (epochSeconds > 0L) {
+                        long serverNow = connection.getDate();
+                        long base = serverNow > 0L ? serverNow : now;
+                        long delta = epochSeconds * 1000L - base;
+                        resolved = now + delta;
+                    }
+                } catch (Exception ignored) {
+                    // 使用默认退避
+                }
+            }
+        }
+        long retryAt = resolved != null ? resolved : (now + RATE_LIMIT_DEFAULT_BACKOFF_MS);
         return Math.min(
             now + RATE_LIMIT_MAX_BACKOFF_MS,
             Math.max(now + 60_000L, retryAt)
@@ -647,24 +768,27 @@ final class UpdateNotifyScheduler {
     // 版本比较（纯函数，便于自测）
     // ---------------------------------------------------------------------
 
-    /** 从任意文本里取出数字版本号，例如 "v1.2.0" → "1.2.0"；取不到返回空串。 */
+    /** 从任意文本里取出 SemVer 版本号，例如 "v1.4.0" → "1.4.0"、"1.4.0-beta.1" → "1.4.0-beta.1"。 */
     static String extractVersion(String raw) {
         if (raw == null) {
             return "";
         }
-        Matcher matcher = VERSION_NUMBER.matcher(raw);
-        if (!matcher.find()) {
-            return "";
+        String trimmed = raw.trim();
+        Matcher matcher = VERSION_NUMBER.matcher(trimmed);
+        if (matcher.find()) {
+            String core = matcher.group(1);
+            String pre = matcher.group(2);
+            return pre == null || pre.isEmpty() ? core : (core + "-" + pre);
         }
-        return matcher.group();
+        Matcher fallback = VERSION_FALLBACK.matcher(trimmed);
+        return fallback.find() ? fallback.group() : "";
     }
 
-    private static long[] parseVersionSegments(String value) {
-        String text = extractVersion(value);
-        if (text.isEmpty()) {
+    private static long[] parseVersionSegments(String core) {
+        if (core == null || core.isEmpty()) {
             return null;
         }
-        String[] parts = text.split("\\.");
+        String[] parts = core.split("\\.");
         long[] segments = new long[parts.length];
         for (int i = 0; i < parts.length; i++) {
             segments[i] = parseSegment(parts[i]);
@@ -676,15 +800,26 @@ final class UpdateNotifyScheduler {
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException overflow) {
-            // 极端超长数字段（正常 tag 不会出现）：按「非常大」处理，避免解析异常打断比较。
             return Long.MAX_VALUE;
         }
     }
 
-    /** 按数字段逐段比较：缺失的段按 0 补齐（1.2 == 1.2.0）；无法解析时返回 0（视为相同）。 */
+    /** 按 SemVer 比较：先比主数字段，再比预发布后缀（正式版严格大于同号预发布版）。 */
     static int compareVersions(String left, String right) {
-        long[] a = parseVersionSegments(left);
-        long[] b = parseVersionSegments(right);
+        String aStr = extractVersion(left);
+        String bStr = extractVersion(right);
+        if (aStr.isEmpty() || bStr.isEmpty()) {
+            return 0;
+        }
+        int aDash = aStr.indexOf('-');
+        int bDash = bStr.indexOf('-');
+        String aCore = aDash >= 0 ? aStr.substring(0, aDash) : aStr;
+        String bCore = bDash >= 0 ? bStr.substring(0, bDash) : bStr;
+        String aPre = aDash >= 0 ? aStr.substring(aDash + 1) : "";
+        String bPre = bDash >= 0 ? bStr.substring(bDash + 1) : "";
+
+        long[] a = parseVersionSegments(aCore);
+        long[] b = parseVersionSegments(bCore);
         if (a == null || b == null) {
             return 0;
         }
@@ -696,7 +831,16 @@ final class UpdateNotifyScheduler {
                 return x > y ? 1 : -1;
             }
         }
-        return 0;
+        if (aPre.isEmpty() && bPre.isEmpty()) {
+            return 0;
+        }
+        if (aPre.isEmpty()) {
+            return 1;
+        }
+        if (bPre.isEmpty()) {
+            return -1;
+        }
+        return aPre.compareToIgnoreCase(bPre);
     }
 
     /** 只有严格大于当前版本才算有更新（相等或无法解析都不通知）。 */
@@ -799,18 +943,9 @@ final class UpdateNotifyScheduler {
     }
 
     /**
-     * 小图标用应用自身图标（带 fallback 到系统图标）：本项目没有独立的单色通知图标资源，
-     * 应用图标在各厂商 ROM 上都能正常显示（部分 ROM 会渲染成白色剪影，属正常现象）。
+     * 使用系统单色下载图标作为通知小图标，避免直接传入全幅 <adaptive-icon> 桌面图标在状态栏糊成纯白块。
      */
     private static int smallIcon(Context context) {
-        try {
-            int icon = context.getApplicationInfo().icon;
-            if (icon != 0) {
-                return icon;
-            }
-        } catch (Exception ignored) {
-            // 取不到就用系统图标兜底。
-        }
         return android.R.drawable.stat_sys_download_done;
     }
 
@@ -844,7 +979,14 @@ final class UpdateNotifyScheduler {
             NotificationManager manager = (NotificationManager) context.getSystemService(
                 Context.NOTIFICATION_SERVICE
             );
-            return manager != null && manager.areNotificationsEnabled();
+            if (manager == null || !manager.areNotificationsEnabled()) {
+                return false;
+            }
+            NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+            if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return false;
+            }
+            return true;
         } catch (Exception ignored) {
             return false;
         }

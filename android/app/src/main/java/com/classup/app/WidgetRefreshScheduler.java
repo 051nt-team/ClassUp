@@ -127,7 +127,7 @@ final class WidgetRefreshScheduler {
         long triggerAt = WidgetRecompute.nextRefreshAt(
             payload,
             now,
-            highPrecision,
+            useExact,
             TimeZone.getDefault()
         );
 
@@ -145,14 +145,20 @@ final class WidgetRefreshScheduler {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent);
             record(context, triggerAt, MODE_INEXACT);
         } catch (SecurityException revoked) {
-            // 权限在检查与设置之间被撤销（或 OEM 额外限制）：降级为非精确闹钟，不打断刷新链路。
+            // 权限在检查与设置之间被撤销（或 OEM 额外限制）：按低功耗非精确模式重算触发时间再降级。
             try {
+                long fallbackTriggerAt = WidgetRecompute.nextRefreshAt(
+                    payload,
+                    now,
+                    false,
+                    TimeZone.getDefault()
+                );
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
-                    triggerAt,
+                    fallbackTriggerAt,
                     pendingIntent
                 );
-                record(context, triggerAt, MODE_INEXACT);
+                record(context, fallbackTriggerAt, MODE_INEXACT);
             } catch (Exception fallbackError) {
                 record(context, 0L, MODE_NONE);
             }
@@ -197,11 +203,35 @@ final class WidgetRefreshScheduler {
             return;
         }
         boolean highPrecision = isHighPrecision(context);
-        String expectedMode =
-            highPrecision && canScheduleExactAlarms(context) ? MODE_EXACT : MODE_INEXACT;
+        boolean useExact = highPrecision && canScheduleExactAlarms(context);
+        String expectedMode = useExact ? MODE_EXACT : MODE_INEXACT;
+        long now = System.currentTimeMillis();
         long scheduledAt = prefs.getLong(KEY_SCHEDULED_AT, 0L);
         String savedMode = prefs.getString(KEY_SCHEDULED_MODE, MODE_NONE);
-        if (scheduledAt <= System.currentTimeMillis() || !expectedMode.equals(savedMode)) {
+        int savedBootCount = prefs.getInt(KEY_SCHEDULED_BOOT_COUNT, -1);
+        int currentBootCount = currentBootCount(context);
+        boolean bootChanged = currentBootCount >= 0 && savedBootCount != currentBootCount;
+        boolean clockOrBoundaryMismatch = false;
+        if (scheduledAt > now) {
+            SharedPreferences widgetPrefs = context.getSharedPreferences(
+                ScheduleWidgetProvider.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String payload = widgetPrefs.getString(ScheduleWidgetProvider.KEY_PAYLOAD, "{}");
+            long expectedNext = WidgetRecompute.nextRefreshAt(
+                payload,
+                now,
+                useExact,
+                TimeZone.getDefault()
+            );
+            clockOrBoundaryMismatch = scheduledAt - expectedNext > 60_000L;
+        }
+        if (
+            scheduledAt <= now ||
+            !expectedMode.equals(savedMode) ||
+            bootChanged ||
+            clockOrBoundaryMismatch
+        ) {
             scheduleNext(context);
         }
     }
@@ -302,12 +332,30 @@ final class WidgetRefreshScheduler {
         );
     }
 
+    private static final String KEY_SCHEDULED_BOOT_COUNT = "scheduled_boot_count";
+
+    private static int currentBootCount(Context context) {
+        try {
+            return Settings.Global.getInt(
+                context.getContentResolver(),
+                Settings.Global.BOOT_COUNT,
+                -1
+            );
+        } catch (Exception ignored) {
+            return -1;
+        }
+    }
+
     private static void record(Context context, long triggerAt, String mode) {
-        prefs(context)
+        SharedPreferences.Editor editor = prefs(context)
             .edit()
             .putLong(KEY_SCHEDULED_AT, Math.max(0L, triggerAt))
-            .putString(KEY_SCHEDULED_MODE, mode == null ? MODE_NONE : mode)
-            .apply();
+            .putString(KEY_SCHEDULED_MODE, mode == null ? MODE_NONE : mode);
+        int bootCount = currentBootCount(context);
+        if (bootCount >= 0) {
+            editor.putInt(KEY_SCHEDULED_BOOT_COUNT, bootCount);
+        }
+        editor.apply();
     }
 
     private static int widgetCount(Context context) {

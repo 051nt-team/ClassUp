@@ -8,12 +8,15 @@ import android.app.Service;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -125,6 +128,7 @@ public class OverlayService extends Service {
     private static volatile String sLastError = "";
 
     private Handler main;
+    private Context uiContext;
     private WindowManager windowManager;
     private int touchSlop;
     private boolean foregroundStarted;
@@ -179,16 +183,73 @@ public class OverlayService extends Service {
      * {@code android:foregroundServiceType} 还没集成，Android 14+ 会直接抛异常；
      * 插件不能因此 reject，而是记录原因到 {@link #sLastError} 让 {@code getStatus()} 告诉前端。</p>
      */
-    static void startSafely(Context context) {
+    static boolean startSafely(Context context) {
         if (context == null) {
-            return;
+            return false;
         }
         try {
             Intent intent = new Intent(context, OverlayService.class);
             intent.setAction(ACTION_REFRESH);
             context.startForegroundService(intent);
+            return true;
         } catch (Exception error) {
             sLastError = "service_start_failed";
+            return false;
+        }
+    }
+
+    /**
+     * 后台无悬浮窗权限时，直接通过 NotificationManager 刷新系统实时胶囊（Live Updates）通知，
+     * 避免 Android 12–17 在后台触发 ForegroundServiceStartNotAllowedException。
+     */
+    static void syncSystemLiveNotification(Context context) {
+        if (context == null) {
+            return;
+        }
+        if (!OverlayScheduler.canRunSystemIsland(context)) {
+            cancelSystemLiveNotification(context);
+            return;
+        }
+        createNotificationChannels(context);
+        long now = System.currentTimeMillis();
+        OverlayScheduler.Timeline.Snapshot snapshot = OverlayScheduler.Timeline.resolve(
+            OverlayScheduler.payload(context),
+            now,
+            TimeZone.getDefault(),
+            OverlayScheduler.leadMinutes(context)
+        );
+        boolean liveActive = snapshot != null && snapshot.islandVisible && !snapshot.stale;
+        sLiveActive = liveActive;
+        try {
+            NotificationManager manager =
+                (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            manager.notify(
+                NOTIFICATION_ID,
+                buildNotification(context, snapshot, false, liveActive, true)
+            );
+            sLastError = "";
+        } catch (Exception ignored) {
+            sLastError = "notification_update_failed";
+        }
+    }
+
+    /** 取消独立发布的系统实时胶囊通知（服务已停且系统胶囊关闭时调用）。 */
+    static void cancelSystemLiveNotification(Context context) {
+        if (context == null) {
+            return;
+        }
+        sLiveActive = false;
+        try {
+            NotificationManager manager =
+                (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {
+            // 忽略。
         }
     }
 
@@ -206,14 +267,10 @@ public class OverlayService extends Service {
 
     /**
      * JS 显式弹一条悬浮提醒（自定义时间提醒 / 课程开始前提醒的 JS 侧触发）。
-     *
-     * <p>与原生课前提醒（{@code reminderEnabled} 控制）不同，这是<b>显式调用</b>：
-     * 只要用户已授予悬浮权限就会展示，不受开关限制——否则 API 会「静默不生效」，
-     * 排查成本很高。JS 侧应当只在用户开启悬浮提醒后才调用它。</p>
      */
-    static void showReminder(Context context, String title, String body) {
+    static boolean showReminder(Context context, String title, String body) {
         if (context == null) {
-            return;
+            return false;
         }
         try {
             Intent intent = new Intent(context, OverlayService.class);
@@ -221,8 +278,10 @@ public class OverlayService extends Service {
             intent.putExtra(EXTRA_TITLE, title);
             intent.putExtra(EXTRA_BODY, body);
             context.startForegroundService(intent);
+            return true;
         } catch (Exception error) {
             sLastError = "service_start_failed";
+            return false;
         }
     }
 
@@ -234,37 +293,55 @@ public class OverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         main = new Handler(Looper.getMainLooper());
+        uiContext = createOverlayUiContext();
         try {
-            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+            windowManager = (WindowManager) uiContext.getSystemService(WINDOW_SERVICE);
         } catch (Exception ignored) {
             windowManager = null;
         }
         try {
-            touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+            touchSlop = ViewConfiguration.get(uiContext).getScaledTouchSlop();
         } catch (Exception ignored) {
             touchSlop = 8;
         }
         sRunning = true;
         sLastError = "";
-        createNotificationChannel();
+        createNotificationChannels(this);
         // 必须尽快进入前台：Android 8+ 对 startForegroundService 有 5 秒限制。
-        if (!ensureForeground()) {
-            // 前台通知起不来（缺权限/缺 type）：直接收尾，绝不留下一个「看似在跑」的服务。
-            shutdown(true);
+        // 失败时绝不取消闹钟（shutdown(false)），避免后台 FGS 限制把后续闹钟团灭。
+        if (!ensureForeground(true)) {
+            shutdown(false);
         }
+    }
+
+    private Context createOverlayUiContext() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+                Display display = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+                if (display != null) {
+                    return createDisplayContext(display).createWindowContext(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    );
+                }
+            } catch (Exception ignored) {
+                // 个别 ROM 不支持 windowContext 时退回 Service 自身。
+            }
+        }
+        return this;
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (shuttingDown) {
+        // 每次 startForegroundService 都必须无条件调用 startForeground（即使上次刚进入 shuttingDown），
+        // 否则 Android 会在 5 秒后抛出 ForegroundServiceDidNotStartInTimeException 崩溃。
+        if (!ensureForeground(true)) {
+            shutdown(false);
             return START_NOT_STICKY;
         }
-        // 每次 startForegroundService 都必须重新确认前台状态（系统要求 5 秒内 startForeground）。
-        ensureForeground();
         String action = intent == null ? null : intent.getAction();
         if (ACTION_STOP.equals(action)) {
-            // 通知上的「停止悬浮」是用户显式关闭入口：把两个开关一并关掉，
-            // 否则下一次闹钟又把服务拉起来，用户会觉得「关不掉」。
             OverlayScheduler.prefs(this)
                 .edit()
                 .putBoolean(OverlayScheduler.KEY_ISLAND_ENABLED, false)
@@ -273,16 +350,18 @@ public class OverlayService extends Service {
             shutdown(true);
             return START_NOT_STICKY;
         }
+        // 新启动请求在 onDestroy 尚未完成时到达：恢复运行态继续处理，避免假死。
+        shuttingDown = false;
+        sRunning = true;
         if (ACTION_REMINDER.equals(action) && intent != null) {
             enqueueReminder(
                 intent.getStringExtra(EXTRA_TITLE),
                 intent.getStringExtra(EXTRA_BODY)
             );
         }
-        // REFRESH / ALARM / 其它（含进程被杀后系统重建时的 null intent）统一走一次完整刷新。
         refresh();
-        // START_STICKY：进程被系统回收后希望服务能重建；重建时 intent 为 null，走 refresh 自愈。
-        return START_STICKY;
+        // START_NOT_STICKY：进程被系统回收后不依赖无豁免的后台 FGS 重建，交由闹钟/广播安全自愈。
+        return START_NOT_STICKY;
     }
 
     @Override
@@ -291,16 +370,20 @@ public class OverlayService extends Service {
         removeCardView();
         hideIsland();
         queue.clear();
-        removeTick();
-        removePanelCollapse();
+        if (main != null) {
+            try {
+                main.removeCallbacksAndMessages(null);
+            } catch (Exception ignored) {
+                // 忽略。
+            }
+        }
+        tickRunnable = null;
+        expandCollapseRunnable = null;
+        foregroundStarted = false;
         sRunning = false;
         sIslandVisible = false;
         sLiveActive = false;
-        try {
-            stopForeground(true);
-        } catch (Exception ignored) {
-            // 某些 ROM 在服务已被系统回收时会抛异常，忽略即可。
-        }
+        stopForegroundCompat();
         super.onDestroy();
     }
 
@@ -325,24 +408,29 @@ public class OverlayService extends Service {
             return;
         }
         boolean overlayAllowed = OverlayScheduler.canDrawOverlays(this);
-        boolean enabled = OverlayScheduler.anyEnabled(this);
+        boolean canSystemIsland = OverlayScheduler.canRunSystemIsland(this);
+        boolean canCustomIsland = OverlayScheduler.canRunCustomIsland(this);
+        boolean canReminder = OverlayScheduler.canRunReminder(this);
+        boolean anyRunnable = canSystemIsland || canCustomIsland || canReminder;
         boolean hasPendingCard = cardView != null || !queue.isEmpty();
-        boolean needsOverlay = OverlayScheduler.needsOverlayPermission(this);
 
-        if (needsOverlay && !overlayAllowed) {
-            // 只有课前悬浮提醒/自定义悬浮胶囊需要悬浮窗权限；系统实时胶囊模式不需要。
-            sLastError = "no_overlay_permission";
-            shutdown(true);
+        if (!anyRunnable && !(hasPendingCard && overlayAllowed)) {
+            if (OverlayScheduler.needsOverlayPermission(this) && !overlayAllowed) {
+                sLastError = "no_overlay_permission";
+            }
+            shutdown(!OverlayScheduler.canRun(this));
             return;
         }
-        if (!enabled && !hasPendingCard) {
-            shutdown(true);
-            return;
-        }
-        if (needsOverlay && windowManager == null) {
+        if (!canSystemIsland && (canCustomIsland || canReminder || hasPendingCard) && windowManager == null) {
             sLastError = "add_view_failed";
             shutdown(false);
             return;
+        }
+        if (OverlayScheduler.needsOverlayPermission(this) && !overlayAllowed) {
+            // 系统胶囊仍在运行，但悬浮窗能力缺权限：记录状态提示，但不中断系统胶囊。
+            sLastError = "no_overlay_permission";
+        } else {
+            sLastError = "";
         }
 
         long now = System.currentTimeMillis();
@@ -353,23 +441,14 @@ public class OverlayService extends Service {
             OverlayScheduler.leadMinutes(this)
         );
 
-        if (enabled && OverlayScheduler.isReminderEnabled(this)) {
+        if (canReminder) {
             maybeEnqueueCourseReminder(snapshot);
         }
 
-        // 系统实时胶囊（Android 16+ Live Updates / 厂商流体云通道）与自定义悬浮胶囊互斥：
-        // system 模式只维护推广型常驻通知，不绘制任何悬浮窗，也不需要悬浮窗权限。
-        boolean systemMode =
-            enabled &&
-            OverlayScheduler.isIslandEnabled(this) &&
-            OverlayScheduler.MODE_SYSTEM.equals(OverlayScheduler.islandMode(this));
-        boolean customIsland =
-            enabled &&
-            OverlayScheduler.isIslandEnabled(this) &&
-            OverlayScheduler.MODE_CUSTOM.equals(OverlayScheduler.islandMode(this)) &&
-            overlayAllowed;
+        boolean systemMode = canSystemIsland;
         boolean showIsland =
-            customIsland &&
+            canCustomIsland &&
+            windowManager != null &&
             snapshot != null &&
             snapshot.islandVisible;
         if (showIsland) {
@@ -377,10 +456,16 @@ public class OverlayService extends Service {
         } else {
             hideIsland();
         }
-        if (overlayAllowed) {
+        if (overlayAllowed && windowManager != null) {
             showNextCardIfIdle();
         }
-        boolean liveActive = systemMode && snapshot != null && snapshot.islandVisible;
+        if (!anyRunnable && cardView == null && queue.isEmpty()) {
+            // 显式提醒弹窗失败或队列播完且两个开关均关闭：立即收尾，不留孤儿前台服务。
+            shutdown(true);
+            return;
+        }
+        boolean liveActive =
+            systemMode && snapshot != null && snapshot.islandVisible && !snapshot.stale;
         sLiveActive = liveActive;
 
         updateNotification(snapshot, showIsland, liveActive, systemMode);
@@ -396,10 +481,14 @@ public class OverlayService extends Service {
      */
     private void planNextTick(boolean showIsland, OverlayScheduler.Timeline.Snapshot snapshot) {
         removeTick();
-        if (!showIsland || snapshot == null || snapshot.nextChangeAt <= 0L) {
+        if (!showIsland || snapshot == null || snapshot.stale || snapshot.nextChangeAt <= 0L) {
             return;
         }
         long delay = snapshot.nextChangeAt - System.currentTimeMillis();
+        if (delay > 120_000L) {
+            // 长间隔交给 AlarmManager，不在主线程挂长延迟 Handler。
+            return;
+        }
         if (delay < 200L) {
             delay = 200L;
         }
@@ -462,7 +551,8 @@ public class OverlayService extends Service {
 
     private boolean inflateIsland() {
         try {
-            islandView = LayoutInflater.from(this).inflate(R.layout.overlay_island, null);
+            islandView = LayoutInflater.from(uiContext != null ? uiContext : this)
+                .inflate(R.layout.overlay_island, null);
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -471,8 +561,8 @@ public class OverlayService extends Service {
                 PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            // 避开状态栏与挖孔/刘海安全区：胶囊贴着内容区顶部居中，不会压在状态栏图标上。
-            params.y = topInsetPx() + dp(4);
+            // 未设 FLAG_LAYOUT_IN_SCREEN 时 y=0 已位于状态栏下方，不再叠加 topInsetPx() 避免双倍下移。
+            params.y = dp(4);
             applyCutoutMode(params);
             islandParams = params;
 
@@ -480,7 +570,10 @@ public class OverlayService extends Service {
             pill.setOnClickListener(v -> toggleIslandPanel());
             islandView
                 .findViewById(R.id.hud_island_panel_open)
-                .setOnClickListener(v -> openApp());
+                .setOnClickListener(v -> {
+                    collapseIslandPanel();
+                    openApp();
+                });
 
             windowManager.addView(islandView, islandParams);
             return true;
@@ -545,6 +638,17 @@ public class OverlayService extends Service {
         }
     }
 
+    private void collapseIslandPanel() {
+        removePanelCollapse();
+        islandExpanded = false;
+        if (islandView != null) {
+            View current = islandView.findViewById(R.id.hud_island_panel);
+            if (current != null) {
+                current.setVisibility(View.GONE);
+            }
+        }
+    }
+
     private void removePanelCollapse() {
         if (expandCollapseRunnable != null && main != null) {
             try {
@@ -594,18 +698,20 @@ public class OverlayService extends Service {
 
     private void showCard(Reminder reminder) {
         try {
-            cardView = LayoutInflater.from(this).inflate(R.layout.overlay_card, null);
+            cardView = LayoutInflater.from(uiContext != null ? uiContext : this)
+                .inflate(R.layout.overlay_card, null);
+            int cardWidth = Math.min(dp(288), Math.max(dp(200), screenWidthPx() - dp(32)));
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                cardWidth,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
             );
-            // 用 TOP|START + 手动居中：拖动时直接改 x/y 最直观，避免 CENTER_HORIZONTAL 的偏移语义。
-            params.gravity = Gravity.TOP | Gravity.START;
-            params.y = topInsetPx() + dp(28);
-            params.x = dp(16);
+            // 用 TOP|LEFT 对齐 rawX 坐标（兼容 RTL 语言，不反向拖动），默认水平居中。
+            params.gravity = Gravity.TOP | Gravity.LEFT;
+            params.y = dp(24);
+            params.x = Math.max(dp(8), (screenWidthPx() - cardWidth) / 2);
             applyCutoutMode(params);
             cardParams = params;
 
@@ -773,8 +879,8 @@ public class OverlayService extends Service {
     }
 
     private int clampY(int y, int height) {
-        int min = topInsetPx();
-        int max = Math.max(min, screenHeightPx() - Math.max(height, 0) - dp(8));
+        int min = 0;
+        int max = Math.max(min, screenHeightPx() - topInsetPx() - Math.max(height, 0) - dp(8));
         if (y < min) {
             return min;
         }
@@ -796,10 +902,10 @@ public class OverlayService extends Service {
     // 前台通知
     // ==================================================================
 
-    private void createNotificationChannel() {
+    private static void createNotificationChannels(Context context) {
         try {
             NotificationManager manager =
-                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
             if (manager == null) {
                 return;
             }
@@ -809,15 +915,12 @@ public class OverlayService extends Service {
                 NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("灵动岛与悬浮提醒运行期间的常驻通知");
-            // 低频展示：不响铃、不震动、不出现在锁屏显著位置、不要角标。
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.setShowBadge(false);
             channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             manager.createNotificationChannel(channel);
 
-            // 系统 Live Updates 渠道：默认重要性（部分系统要求 DEFAULT 及以上才能被推广），
-            // 关闭声音/震动，保持静默更新；用户可在系统通知设置里单独管理。
             NotificationChannel live = new NotificationChannel(
                 LIVE_CHANNEL_ID,
                 LIVE_CHANNEL_NAME,
@@ -838,37 +941,53 @@ public class OverlayService extends Service {
      * 建立/维持前台状态。返回 false 表示前台服务无法启动（缺权限、缺 type、
      * OEM 限制、通知渠道被禁用等），调用方应当立刻收尾而不是留下空服务。
      */
-    private boolean ensureForeground() {
-        if (foregroundStarted) {
+    private boolean ensureForeground(boolean force) {
+        if (!force && foregroundStarted) {
             return true;
         }
         try {
-            boolean systemMode =
-                OverlayScheduler.isIslandEnabled(this) &&
-                OverlayScheduler.MODE_SYSTEM.equals(OverlayScheduler.islandMode(this));
-            startForeground(NOTIFICATION_ID, buildNotification(null, false, false, systemMode));
+            boolean systemMode = OverlayScheduler.canRunSystemIsland(this);
+            Notification notification = buildNotification(this, null, false, false, systemMode);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
             foregroundStarted = true;
             return true;
         } catch (Exception error) {
-            // Android 14+ 缺 FOREGROUND_SERVICE_SPECIAL_USE / foregroundServiceType 时这里是
-            // SecurityException；后台启动受限时是 IllegalStateException。都按「不可用」处理。
             sLastError = "foreground_start_failed";
             foregroundStarted = false;
             return false;
         }
     }
 
-    private Notification buildNotification(
+    private void stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Exception ignored) {
+            // 忽略。
+        }
+    }
+
+    private static Notification buildNotification(
+        Context context,
         OverlayScheduler.Timeline.Snapshot snapshot,
         boolean islandVisible,
         boolean liveActive,
         boolean systemMode
     ) {
-        // 系统实时胶囊使用独立的 DEFAULT 重要性渠道（Live Updates 要求），
-        // 自定义悬浮胶囊/仅悬浮提醒继续使用低优先级渠道，避免打扰。
         boolean liveChannel = systemMode;
         Notification.Builder builder = new Notification.Builder(
-            this,
+            context,
             liveChannel ? LIVE_CHANNEL_ID : CHANNEL_ID
         )
             .setSmallIcon(R.drawable.ic_hud_notification)
@@ -885,15 +1004,15 @@ public class OverlayService extends Service {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setContentIntent(openAppPendingIntent())
+            .setContentIntent(openAppPendingIntent(context))
             .addAction(
                 new Notification.Action.Builder(
                     android.graphics.drawable.Icon.createWithResource(
-                        this,
+                        context,
                         R.drawable.ic_hud_notification
                     ),
                     liveChannel ? "停止实时胶囊" : "停止悬浮",
-                    stopPendingIntent()
+                    stopPendingIntent(context)
                 )
                     .build()
             );
@@ -911,17 +1030,19 @@ public class OverlayService extends Service {
                 .setVisibility(Notification.VISIBILITY_SECRET);
             applyProgressStyle(builder, snapshot);
         }
-        Notification notification;
         try {
-            notification = builder.build();
+            return builder.build();
         } catch (Exception error) {
-            // 极端情况下（厂商裁剪 builder）退化为最小可用通知。
-            notification = new Notification();
+            // 退化为包含合法渠道与小图标的最小通知，绝不返回裸 new Notification()。
+            return new Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_hud_notification)
+                .setContentTitle("ClassUp")
+                .setOngoing(true)
+                .build();
         }
-        return notification;
     }
 
-    private String liveNotificationTitle(
+    private static String liveNotificationTitle(
         OverlayScheduler.Timeline.Snapshot snapshot,
         boolean liveActive
     ) {
@@ -940,7 +1061,7 @@ public class OverlayService extends Service {
         return "ClassUp 课程表";
     }
 
-    private String liveNotificationText(
+    private static String liveNotificationText(
         OverlayScheduler.Timeline.Snapshot snapshot,
         boolean liveActive
     ) {
@@ -965,8 +1086,8 @@ public class OverlayService extends Service {
      * 系统状态栏短文案（Live Updates 的 short critical text）：尽量短，如「剩28分」「15分后」。
      * 系统对长度有上限，超过时可能被截断；这里主动限制在 7 个字符左右。
      */
-    private String shortCriticalText(OverlayScheduler.Timeline.Snapshot snapshot) {
-        if (snapshot == null) {
+    private static String shortCriticalText(OverlayScheduler.Timeline.Snapshot snapshot) {
+        if (snapshot == null || snapshot.stale) {
             return "";
         }
         if (snapshot.ongoing != null) {
@@ -979,7 +1100,7 @@ public class OverlayService extends Service {
         return "下一节";
     }
 
-    private String notificationText(
+    private static String notificationText(
         OverlayScheduler.Timeline.Snapshot snapshot,
         boolean islandVisible
     ) {
@@ -1015,23 +1136,14 @@ public class OverlayService extends Service {
             }
             manager.notify(
                 NOTIFICATION_ID,
-                buildNotification(snapshot, islandVisible, liveActive, systemMode)
+                buildNotification(this, snapshot, islandVisible, liveActive, systemMode)
             );
         } catch (Exception ignored) {
             // 通知更新失败不影响悬浮窗本身。
         }
     }
 
-    /**
-     * Android 16（API 36）起 best-effort 使用 {@code Notification.ProgressStyle}：
-     * 上课期间让常驻通知显示一条课程进度，接近系统 Live Updates 的观感。
-     *
-     * <p>为什么用反射而不是直接 new：这个类只在 API 36+ 存在，
-     * 直接引用会让低版本设备在类校验阶段就有风险；反射 + catch Throwable 可以做到
-     * 「任何机型、任何系统版本都绝不因为这条装饰性进度而崩溃」。失败就完全忽略，
-     * 主展示（悬浮胶囊）不受影响，也不引入任何新依赖。</p>
-     */
-    private void applyProgressStyle(
+    private static void applyProgressStyle(
         Notification.Builder builder,
         OverlayScheduler.Timeline.Snapshot snapshot
     ) {
@@ -1050,23 +1162,11 @@ public class OverlayService extends Service {
         }
     }
 
-    /**
-     * Android 16+ 的完整 Live Updates 路径：
-     * {@code ProgressStyle} + 短关键文案 + {@code setRequestPromotedOngoing(true)} +
-     * 独立 DEFAULT 渠道 + PUBLIC 可见性。
-     *
-     * <p>系统是否真的把它显示为状态栏/锁屏胶囊，取决于系统与厂商（例如 Pixel Live Updates、
-     * 部分厂商的「流体云/超级岛/原子岛」可能接入该通道）；App 无法强制系统显示。
-     * 用户也可能在系统通知设置中关闭本应用的「实时更新」，此时仍是一条普通常驻通知。</p>
-     *
-     * <p>为什么仍用反射：这些 API 只在 API 36+ 存在，直接引用会让低版本设备在类校验阶段
-     * 承担不必要风险；反射 + catch Throwable 保证任何机型都不会因装饰性胶囊功能崩溃。</p>
-     */
-    private void applyLiveUpdate(
+    private static void applyLiveUpdate(
         Notification.Builder builder,
         OverlayScheduler.Timeline.Snapshot snapshot
     ) {
-        if (Build.VERSION.SDK_INT < 36 || snapshot == null) {
+        if (Build.VERSION.SDK_INT < 36 || snapshot == null || snapshot.stale) {
             return;
         }
         try {
@@ -1083,8 +1183,6 @@ public class OverlayService extends Service {
             Notification.Builder.class
                 .getMethod("setStyle", Notification.Style.class)
                 .invoke(builder, style);
-            // 老 API 的进度值一并设置，兼容部分厂商读取 builder 进度的实现。
-            builder.setProgress(100, snapshot.progress, false);
             String shortText = shortCriticalText(snapshot);
             if (!shortText.isEmpty()) {
                 Notification.Builder.class
@@ -1100,7 +1198,7 @@ public class OverlayService extends Service {
     }
 
     /** ProgressStyle 在 API 36 的公开签名是 setProgress(int)，部分预览/厂商版本是 (max, progress)，两者都兼容。 */
-    private void invokeSetProgress(Class<?> styleClass, Object style, int progress) {
+    private static void invokeSetProgress(Class<?> styleClass, Object style, int progress) {
         try {
             styleClass.getMethod("setProgress", int.class).invoke(style, progress);
             return;
@@ -1116,11 +1214,11 @@ public class OverlayService extends Service {
         }
     }
 
-    private PendingIntent openAppPendingIntent() {
-        Intent intent = mainActivityIntent();
+    private static PendingIntent openAppPendingIntent(Context context) {
+        Intent intent = mainActivityIntent(context);
         try {
             return PendingIntent.getActivity(
-                this,
+                context,
                 PENDING_OPEN_APP_REQUEST,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
@@ -1130,12 +1228,12 @@ public class OverlayService extends Service {
         }
     }
 
-    private PendingIntent stopPendingIntent() {
+    private static PendingIntent stopPendingIntent(Context context) {
         try {
-            Intent intent = new Intent(this, OverlayService.class);
+            Intent intent = new Intent(context, OverlayScheduler.SystemReceiver.class);
             intent.setAction(ACTION_STOP);
-            return PendingIntent.getService(
-                this,
+            return PendingIntent.getBroadcast(
+                context,
                 NOTIFICATION_ACTION_REQUEST,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
@@ -1145,22 +1243,16 @@ public class OverlayService extends Service {
         }
     }
 
-    /**
-     * 打开 App 的显式 Intent：直接指定 {@code com.classup.app.MainActivity}，
-     * 不依赖 launcher Intent 的隐式解析（避免被其它应用/桌面劫持）。
-     * 用类名字符串而不是 {@code MainActivity.class}，是为了让本文件不依赖 Activity 类，
-     * 便于纯 javac 编译检查与单元测试。
-     */
-    private Intent mainActivityIntent() {
+    private static Intent mainActivityIntent(Context context) {
         Intent intent = new Intent(Intent.ACTION_MAIN);
-        intent.setClassName(this, "com.classup.app.MainActivity");
+        intent.setClassName(context, "com.classup.app.MainActivity");
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return intent;
     }
 
     private void openApp() {
         try {
-            startActivity(mainActivityIntent());
+            startActivity(mainActivityIntent(this));
         } catch (ActivityNotFoundException missing) {
             // 极端情况（组件被改名/禁用）：退回系统 launcher Intent。
             try {
@@ -1189,22 +1281,26 @@ public class OverlayService extends Service {
      */
     private void shutdown(boolean cancelAlarms) {
         shuttingDown = true;
-        removeTick();
-        removePanelCollapse();
-        removeCardTimeout();
+        if (main != null) {
+            try {
+                main.removeCallbacksAndMessages(null);
+            } catch (Exception ignored) {
+                // 忽略。
+            }
+        }
+        tickRunnable = null;
+        expandCollapseRunnable = null;
         queue.clear();
         removeCardView();
         hideIsland();
         if (cancelAlarms) {
             OverlayScheduler.cancel(this);
         }
+        foregroundStarted = false;
         sRunning = false;
         sIslandVisible = false;
-        try {
-            stopForeground(true);
-        } catch (Exception ignored) {
-            // 忽略。
-        }
+        sLiveActive = false;
+        stopForegroundCompat();
         try {
             stopSelf();
         } catch (Exception ignored) {
@@ -1216,25 +1312,34 @@ public class OverlayService extends Service {
     // 原生课前提醒（reminderEnabled 打开时）
     // ==================================================================
 
-    /**
-     * 课程开始前 N 分钟自动弹一张悬浮卡片（不需要 JS 参与）。
-     *
-     * <p>去重：用 {@code 日期|开始分钟|课程名} 作为 key 存在 SharedPreferences 里，
-     * 同一天同一节课只提醒一次——闹钟被系统延后、分钟 tick 重复命中同一个窗口、
-     * 用户反复打开 App 都不会造成重复弹窗。</p>
-     */
     private void maybeEnqueueCourseReminder(OverlayScheduler.Timeline.Snapshot snapshot) {
-        if (snapshot == null || snapshot.next == null || snapshot.stale) {
+        if (snapshot == null || snapshot.stale) {
             return;
         }
-        if (snapshot.minutesToNext < 0) {
+        OverlayScheduler.Timeline.Course target = null;
+        int minutesLeft = -1;
+        if (
+            snapshot.next != null &&
+            snapshot.minutesToNext >= 0 &&
+            snapshot.minutesToNext <= snapshot.leadMinutes
+        ) {
+            target = snapshot.next;
+            minutesLeft = snapshot.minutesToNext;
+        } else if (
+            snapshot.leadMinutes == 0 &&
+            snapshot.ongoing != null &&
+            snapshot.ongoing.durationMinutes() > 0 &&
+            snapshot.remainingMinutes >= snapshot.ongoing.durationMinutes()
+        ) {
+            // 提前量为 0 分钟时，在刚开课第一分钟内提醒正在开始的课程。
+            target = snapshot.ongoing;
+            minutesLeft = 0;
+        }
+        if (target == null) {
             return;
         }
-        if (snapshot.minutesToNext > snapshot.leadMinutes) {
-            // 还没进入课前窗口，不打扰。
-            return;
-        }
-        String key = OverlayScheduler.Timeline.reminderKey(snapshot);
+        String key = (snapshot.payloadDate == null ? "" : snapshot.payloadDate)
+            + "|" + target.startMinutes + "|" + target.name;
         if (key.isEmpty()) {
             return;
         }
@@ -1243,10 +1348,17 @@ public class OverlayService extends Service {
             return;
         }
         rememberedKeysAdd(key, reminded);
-        String when = snapshot.minutesToNext <= 0
+        String courseName = target.name.trim().isEmpty()
+            ? OverlayScheduler.Timeline.TEXT_NAME_FALLBACK
+            : target.name.trim();
+        String room = target.room.trim().isEmpty()
+            ? OverlayScheduler.Timeline.TEXT_ROOM_FALLBACK
+            : target.room.trim();
+        String meta = target.timeRange() + " · " + room;
+        String when = minutesLeft <= 0
             ? "现在开始上课"
-            : "还有 " + snapshot.minutesToNext + " 分钟开始";
-        enqueueReminder(snapshot.panelTitle + " 即将开始", snapshot.panelMeta + " · " + when);
+            : "还有 " + minutesLeft + " 分钟开始";
+        enqueueReminder(courseName + " 即将开始", meta + " · " + when);
     }
 
     private List<String> remindedKeys() {

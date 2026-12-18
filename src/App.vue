@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import packageInfo from '../package.json';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { DAYS, PERIODS, SAMPLE_COURSES } from './sample';
@@ -114,6 +114,7 @@ import {
 } from './hud';
 import type { HudStatus } from './hud';
 import {
+  addUpdateNotificationTapListener,
   configureUpdateNotify,
   createDefaultUpdateNotifyStatus,
   getUpdateNotifyStatus,
@@ -200,6 +201,14 @@ const themeStyle = computed(() => ({
   '--brand-border': hexToRgba(accent.value, 0.28),
   '--brand-ring': hexToRgba(accent.value, 0.25),
 }));
+// 同步主题色变量到 :root，使 Teleport 到 body 的 Guide / HudPrompt / DiagnosticsPanel 同样生效
+watchEffect(() => {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement.style;
+  for (const [key, value] of Object.entries(themeStyle.value)) {
+    root.setProperty(key, value);
+  }
+});
 const wallpaper = ref<string | undefined>(loadWallpaper());
 const splashImage = ref<string | undefined>(loadSplashImage());
 const splashEnabled = computed(
@@ -238,7 +247,9 @@ const courses = ref<Course[]>(loadCourses(SAMPLE_COURSES));
 watch(
   courses,
   (list) => {
-    saveCourses(list);
+    if (!saveCourses(list)) {
+      showToast('保存课表失败：本地存储空间不足，请尝试清理壁纸或开屏图片');
+    }
   },
   { deep: true },
 );
@@ -707,11 +718,17 @@ function suppressNextClick() {
   if (suppressClickTimer) window.clearTimeout(suppressClickTimer);
   suppressClickTimer = window.setTimeout(() => {
     suppressClick.value = false;
-  }, 450);
+    suppressClickTimer = undefined;
+  }, 150);
 }
 
 function onCaptureClick(event: MouseEvent) {
   if (!suppressClick.value) return;
+  suppressClick.value = false;
+  if (suppressClickTimer) {
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = undefined;
+  }
   event.preventDefault();
   event.stopPropagation();
 }
@@ -882,7 +899,12 @@ function updateCourseDragAt(x: number, y: number) {
   drag.x = x;
   drag.y = y;
   const cell = findDropCellAt(x, y);
-  if (!cell) return;
+  if (!cell) {
+    drag.targetDay = null;
+    drag.targetStart = null;
+    drag.targetEnd = null;
+    return;
+  }
   const range = dropRangeForPeriod(drag.course, cell.period);
   drag.targetDay = cell.day;
   drag.targetStart = range.start;
@@ -902,7 +924,7 @@ function isDragTargetCell(day: number, period: number): boolean {
 }
 
 function onCoursePointerDown(event: PointerEvent, course: Course) {
-  if (page.value !== 'week' || showSplash.value) return;
+  if (page.value !== 'week' || showSplash.value || courseDragActive) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
 
   const pointerId = event.pointerId;
@@ -1131,7 +1153,7 @@ function openEdit(course: Course) {
     name: course.name,
     teacher: course.teacher ?? '',
     room: course.room ?? '',
-    color: course.color,
+    color: normalizeHexColor(course.color) ?? COURSE_COLORS[0],
     day: course.day,
     start: course.start,
     end: course.end,
@@ -1253,12 +1275,17 @@ function applyImportedTimetable(
   if (!normalized) return false;
   now.value = new Date();
   const targetWeek = targetWeekForSemester(normalized);
+  if (!saveCourses(nextCourses)) {
+    showToast('保存课表失败：本地存储空间不足，请先清理壁纸或开屏图片');
+    return false;
+  }
   if (
     !persistSettings(
       { semesterStart: normalized, viewWeek: targetWeek },
       '保存开学第一周周一失败',
     )
   ) {
+    saveCourses(courses.value);
     return false;
   }
   courses.value = nextCourses;
@@ -1381,16 +1408,23 @@ const dockMenuItems: DockMenuItem[] = [
 const dockMenuOpen = ref(false);
 const dockMenuEl = ref<HTMLElement | null>(null);
 const dockMenuBtnEl = ref<HTMLButtonElement | null>(null);
+let dockMenuFocusTimer: number | undefined;
 
 function openDockMenu() {
   dockMenuOpen.value = true;
+  if (dockMenuFocusTimer) window.clearTimeout(dockMenuFocusTimer);
   // 菜单打开后把焦点移到第一项，键盘/读屏用户可以直接选择
-  window.setTimeout(() => {
+  dockMenuFocusTimer = window.setTimeout(() => {
+    dockMenuFocusTimer = undefined;
     dockMenuEl.value?.querySelector<HTMLButtonElement>('button')?.focus();
   }, 30);
 }
 
 function closeDockMenu(restoreFocus = false) {
+  if (dockMenuFocusTimer) {
+    window.clearTimeout(dockMenuFocusTimer);
+    dockMenuFocusTimer = undefined;
+  }
   if (!dockMenuOpen.value) return;
   dockMenuOpen.value = false;
   if (restoreFocus) dockMenuBtnEl.value?.focus();
@@ -1452,6 +1486,9 @@ async function refreshHudStatus() {
   try {
     const status = await getHudStatus();
     hudStatus.value = status;
+    if (!status.needsOverlayPermission && hudError.value.includes('悬浮窗')) {
+      hudError.value = '';
+    }
     if (status.lastError && status.lastError !== lastLoggedHudError) {
       lastLoggedHudError = status.lastError;
       logDiagnostics('hud', 'warn', status.lastError, { code: 'hud-native-error' });
@@ -1495,7 +1532,12 @@ async function checkHudPrompt() {
 
 function onGuideClosed() {
   guideAutoPending = false;
+  if (guideTimer) {
+    window.clearTimeout(guideTimer);
+    guideTimer = undefined;
+  }
   scheduleHudPromptCheck(350);
+  flushPendingAutoUpdate();
 }
 
 async function enableHudFromPrompt(mode: 'system' | 'custom' = 'system') {
@@ -1560,6 +1602,19 @@ async function skipHudPrompt() {
   } catch {
     // 记录失败最多导致下次再问一次，不影响使用
   }
+  flushPendingAutoUpdate();
+}
+
+/** 无锁内部悬浮窗授权流程：避免 toggleHudIsland / changeHudMode / toggleHudReminder 持锁调用时重入死锁。 */
+async function openOverlayPermissionFlow() {
+  const result = await requestOverlayPermission();
+  if (!result.opened && !result.overlayAllowed && result.reason !== 'already_allowed') {
+    hudError.value =
+      '无法打开悬浮窗权限页，请到系统设置 → 应用 → 特殊应用权限 → 显示在其他应用的上层中手动允许 ClassUp。';
+  } else if (!result.overlayAllowed) {
+    showToast('请在系统设置中允许“显示在其他应用的上层”，返回 App 后生效');
+  }
+  await refreshHudStatus();
 }
 
 async function requestHudOverlay() {
@@ -1567,14 +1622,7 @@ async function requestHudOverlay() {
   hudBusy.value = true;
   hudError.value = '';
   try {
-    const result = await requestOverlayPermission();
-    if (!result.opened && !result.overlayAllowed && result.reason !== 'already_allowed') {
-      hudError.value =
-        '无法打开悬浮窗权限页，请到系统设置 → 应用 → 特殊应用权限 → 显示在其他应用的上层中手动允许 ClassUp。';
-    } else if (!result.overlayAllowed) {
-      showToast('请在系统设置中允许“显示在其他应用的上层”，返回 App 后生效');
-    }
-    await refreshHudStatus();
+    await openOverlayPermissionFlow();
   } catch (err) {
     hudError.value = errorText(err) || '打开悬浮窗权限设置失败';
     logDiagnostics('hud', 'error', hudError.value, { code: 'hud-overlay-settings-failed' });
@@ -1596,11 +1644,16 @@ async function toggleHudIsland() {
       } catch {
         // 忽略：最多下次再询问一次
       }
+      try {
+        await prepareNotificationPermission();
+      } catch {
+        // 通知权限未授予时不阻塞悬浮窗/状态保存
+      }
     }
     const status = await setIslandEnabled(next);
     hudStatus.value = status;
     if (next && status.needsOverlayPermission && !status.overlayAllowed) {
-      await requestHudOverlay();
+      await openOverlayPermissionFlow();
     } else if (next) {
       showToast(
         status.islandMode === 'system'
@@ -1635,7 +1688,7 @@ async function changeHudMode(mode: 'system' | 'custom') {
     const status = await setHudIslandMode(mode);
     hudStatus.value = status;
     if (wasEnabled && mode === 'custom' && status.needsOverlayPermission && !status.overlayAllowed) {
-      await requestHudOverlay();
+      await openOverlayPermissionFlow();
     } else if (mode === 'system') {
       if (!status.liveUpdateSupported) {
         showToast('当前系统不支持系统实时胶囊；可继续使用自定义悬浮胶囊');
@@ -1699,7 +1752,7 @@ async function toggleHudReminder() {
     const status = await setReminderEnabled(next);
     hudStatus.value = status;
     if (next && !status.overlayAllowed) {
-      await requestHudOverlay();
+      await openOverlayPermissionFlow();
     } else if (next) {
       showToast('课前悬浮提醒已开启');
     } else {
@@ -1715,6 +1768,23 @@ async function toggleHudReminder() {
 
 // ---------- 新版本摘要通知：原生后台检查 GitHub Release ----------
 
+let lastManualCheckedAt = 0;
+let manualCheckPending = false;
+let lastForcedBgVersion = '';
+let lastForcedBgAt = 0;
+let pendingAutoUpdateModal = false;
+
+function isStartupModalActive(): boolean {
+  return showSplash.value || showGuide.value || guideAutoPending || showHudPrompt.value;
+}
+
+function flushPendingAutoUpdate() {
+  if (pendingAutoUpdateModal && updateRelease.value && !isStartupModalActive()) {
+    pendingAutoUpdateModal = false;
+    showUpdate.value = true;
+  }
+}
+
 async function initializeUpdateNotify() {
   const enabled = settings.value.updateNotifyEnabled ?? true;
   const interval = settings.value.updateNotifyIntervalHours ?? 12;
@@ -1726,27 +1796,40 @@ async function initializeUpdateNotify() {
   await maybeShowUpdateFromBackgroundCheck();
 }
 
-async function refreshUpdateNotifyStatus() {
+async function refreshUpdateNotifyStatus(options: { skipAutoPrompt?: boolean } = {}) {
   const status = await getUpdateNotifyStatus();
   updateNotifyStatus.value = status;
   if (status.lastError && status.lastError !== lastLoggedUpdateNotifyError) {
     lastLoggedUpdateNotifyError = status.lastError;
     logDiagnostics('update', 'warn', status.lastError, { code: 'update-background-failed' });
   }
-  await maybeShowUpdateFromBackgroundCheck();
+  if (!options.skipAutoPrompt) {
+    await maybeShowUpdateFromBackgroundCheck();
+  }
 }
 
 /**
  * 原生后台检查发现新版本后会发通知；用户点通知回到 App 时，即使 24 小时自动检查窗口
- * 还没到，也强制走一次前端检查以弹出完整更新说明（已点过「稍后再说」的版本不再弹）。
+ * 还没到，也拉取一次完整更新说明（带节流防失败循环，已点过「稍后再说」的版本不再弹）。
  */
-async function maybeShowUpdateFromBackgroundCheck() {
+async function maybeShowUpdateFromBackgroundCheck(fromNotificationTap = false) {
   const latest = updateNotifyStatus.value.lastResultVersion;
   if (!latest || !isNewerVersion(latest, appVersion)) return;
   const cache = loadUpdateCache();
-  if (cache.dismissedVersion === latest) return;
+  if (!fromNotificationTap && cache.dismissedVersion === latest) return;
   if (showUpdate.value || updateChecking.value) return;
-  await runUpdateCheck('auto', { force: true });
+  const nowMs = Date.now();
+  if (
+    !fromNotificationTap &&
+    lastForcedBgVersion === latest &&
+    nowMs >= lastForcedBgAt &&
+    nowMs - lastForcedBgAt < MANUAL_CHECK_COOLDOWN_MS
+  ) {
+    return;
+  }
+  lastForcedBgVersion = latest;
+  lastForcedBgAt = nowMs;
+  await runUpdateCheck(fromNotificationTap ? 'manual' : 'auto', { force: true });
 }
 
 async function toggleUpdateNotify() {
@@ -1754,7 +1837,10 @@ async function toggleUpdateNotify() {
   updateNotifyBusy.value = true;
   updateNotifyError.value = '';
   try {
-    const next = !(settings.value.updateNotifyEnabled ?? true);
+    const currentEnabled = isNativePlatform
+      ? updateNotifyStatus.value.enabled
+      : (settings.value.updateNotifyEnabled ?? true);
+    const next = !currentEnabled;
     if (!persistSettings({ updateNotifyEnabled: next }, '保存新版本通知设置失败')) return;
     if (next) {
       try {
@@ -1772,11 +1858,13 @@ async function toggleUpdateNotify() {
 }
 
 async function changeUpdateNotifyInterval(event: Event) {
-  const value = Number((event.target as HTMLSelectElement).value);
+  const select = event.target as HTMLSelectElement;
+  const value = Number(select.value);
   if (value !== 6 && value !== 12 && value !== 24) return;
   if (
     !persistSettings({ updateNotifyIntervalHours: value }, '保存检查周期失败')
   ) {
+    select.value = String(updateNotifyStatus.value.intervalHours);
     return;
   }
   updateNotifyBusy.value = true;
@@ -1926,19 +2014,38 @@ async function copyShareText() {
 
 async function writeClipboard(text: string, fallbackSelector?: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Android WebView 下 clipboard API 拒绝时继续走 execCommand 兜底
+    }
   }
-  const el = fallbackSelector
+  const existing = fallbackSelector
     ? document.querySelector<HTMLTextAreaElement>(fallbackSelector)
     : null;
-  if (!el) throw new Error('copy unavailable');
+  if (existing) {
+    existing.focus();
+    existing.select();
+    if (document.execCommand('copy')) return;
+  }
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.style.position = 'fixed';
+  el.style.opacity = '0';
+  document.body.appendChild(el);
   el.focus();
   el.select();
-  if (!document.execCommand('copy')) throw new Error('copy failed');
+  const ok = document.execCommand('copy');
+  document.body.removeChild(el);
+  if (!ok) throw new Error('copy failed');
 }
 
+let shareQrSeq = 0;
+
 async function generateShareQr() {
+  const token = ++shareQrSeq;
   shareQrError.value = '';
   shareQrSuggestion.value = '';
   if (!courses.value.length) {
@@ -1953,6 +2060,7 @@ async function generateShareQr() {
       courses: courses.value,
       semesterStart: semesterStart.value,
     });
+    if (token !== shareQrSeq || !showShare.value || !shareQrVisible.value) return;
     if (!result.ok) {
       shareQrDataUrl.value = '';
       shareQrText.value = '';
@@ -1964,11 +2072,14 @@ async function generateShareQr() {
       shareQrText.value = result.text;
     }
   } catch (err) {
+    if (token !== shareQrSeq || !showShare.value || !shareQrVisible.value) return;
     shareQrDataUrl.value = '';
     shareQrText.value = '';
     shareQrError.value = errorText(err) || '生成二维码失败，请改用文本分享';
   } finally {
-    shareQrLoading.value = false;
+    if (token === shareQrSeq) {
+      shareQrLoading.value = false;
+    }
   }
 }
 
@@ -2113,7 +2224,9 @@ const reminders = ref<Reminder[]>(loadReminders());
 watch(
   reminders,
   (list) => {
-    saveReminders(list);
+    if (!saveReminders(list)) {
+      showToast('保存提醒失败：本地存储空间不足，请先清理壁纸或开屏图片');
+    }
   },
   { deep: true },
 );
@@ -2134,15 +2247,20 @@ try {
   timeZoneName = '';
 }
 
-const sortedReminders = computed(() =>
-  [...reminders.value].sort(
-    (a, b) => nextTriggerDate(a).getTime() - nextTriggerDate(b).getTime(),
-  ),
-);
+const sortedReminders = computed(() => {
+  const currentNow = now.value;
+  return [...reminders.value].sort(
+    (a, b) => nextTriggerDate(a, currentNow).getTime() - nextTriggerDate(b, currentNow).getTime(),
+  );
+});
 
 function openReminders() {
   reminderError.value = '';
   reminderNotice.value = '';
+  const currentInput = parseReminderDate(reminderForm.value.datetime);
+  if (!currentInput || currentInput.getTime() <= Date.now()) {
+    reminderForm.value.datetime = defaultReminderDatetime();
+  }
   showReminders.value = true;
   void migrateReminderSchedules(reminders.value);
 }
@@ -2154,7 +2272,8 @@ function closeReminders() {
 function newNotificationId(): number {
   let id = 0;
   do {
-    id = Math.floor(Math.random() * 2_000_000_000) + 1;
+    // 限定在 1..1,000,000,000，与原生固定通知 ID（0x48554431 / 0x554E4F54）彻底隔离不重叠
+    id = Math.floor(Math.random() * 1_000_000_000) + 1;
   } while (reminders.value.some((r) => r.notificationId === id));
   return id;
 }
@@ -2162,7 +2281,7 @@ function newNotificationId(): number {
 function hasExpired(reminder: Reminder): boolean {
   if (reminder.repeat !== 'none') return false;
   const date = parseReminderDate(reminder.datetime);
-  return date !== null && date.getTime() <= Date.now();
+  return date !== null && date.getTime() <= now.value.getTime();
 }
 
 function reminderTimeText(reminder: Reminder): string {
@@ -2200,6 +2319,10 @@ async function addReminder() {
   reminderLoading.value = true;
   try {
     await prepareNotificationPermission();
+    if (repeat === 'none' && date.getTime() <= Date.now()) {
+      reminderError.value = '一次性的提醒时间已过，请重新选择';
+      return;
+    }
     const reminder: Reminder = {
       id: createId(),
       title,
@@ -2208,7 +2331,13 @@ async function addReminder() {
       notificationId: newNotificationId(),
     };
     const outcome = await scheduleReminder(reminder);
-    reminders.value = [...reminders.value, reminder];
+    const nextList = [...reminders.value, reminder];
+    if (!saveReminders(nextList)) {
+      await cancelReminderNotification(reminder.notificationId);
+      reminderError.value = '保存提醒失败：本地存储空间不足，请先清理壁纸或开屏图片';
+      return;
+    }
+    reminders.value = nextList;
     reminderForm.value = {
       title: '',
       datetime: defaultReminderDatetime(),
@@ -2256,29 +2385,28 @@ async function runUpdateCheck(
     }
     return;
   }
-  const lastAnyCheckAt = Math.max(
-    cache.lastCheckedAt ?? 0,
-    nativeStatus.lastCheckAt ?? 0,
-  );
   if (
     source === 'manual' &&
-    lastAnyCheckAt > 0 &&
-    now - lastAnyCheckAt < MANUAL_CHECK_COOLDOWN_MS
+    !options.force &&
+    lastManualCheckedAt > 0 &&
+    now >= lastManualCheckedAt &&
+    now - lastManualCheckedAt < MANUAL_CHECK_COOLDOWN_MS
   ) {
     const seconds = Math.max(
       1,
-      Math.ceil((MANUAL_CHECK_COOLDOWN_MS - (now - lastAnyCheckAt)) / 1000),
+      Math.ceil((MANUAL_CHECK_COOLDOWN_MS - (now - lastManualCheckedAt)) / 1000),
     );
     updateStatusFailed.value = false;
     updateStatusText.value = `检查过于频繁，请 ${seconds} 秒后再试`;
     return;
   }
   if (source === 'auto' && !options.force) {
-    if (!shouldAutoCheck(cache)) return;
+    if (!shouldAutoCheck(cache, now)) return;
     // 原生后台已检查过（24h 内）就不再重复访问 GitHub；若原生发现新版本，
     // maybeShowUpdateFromBackgroundCheck 会以 force 方式拉取完整说明。
     if (
       nativeStatus.lastCheckAt > 0 &&
+      now >= nativeStatus.lastCheckAt &&
       now - nativeStatus.lastCheckAt < AUTO_CHECK_INTERVAL_MS
     ) {
       return;
@@ -2293,9 +2421,13 @@ async function runUpdateCheck(
 
   try {
     const result = await checkForUpdate(appVersion);
+    const checkedAt = Date.now();
+    if (source === 'manual') {
+      lastManualCheckedAt = checkedAt;
+    }
     saveUpdateCache({
       ...cache,
-      lastCheckedAt: Date.now(),
+      lastCheckedAt: checkedAt,
       rateLimitedUntil: undefined,
     });
     if (result.hasUpdate) {
@@ -2304,11 +2436,15 @@ async function runUpdateCheck(
       if (source === 'manual') {
         updateStatusText.value = `发现新版本 v${result.release.version}`;
       }
-      if (
-        source === 'manual' ||
-        cache.dismissedVersion !== result.release.version
-      ) {
+      if (source === 'manual') {
+        pendingAutoUpdateModal = false;
         showUpdate.value = true;
+      } else if (cache.dismissedVersion !== result.release.version) {
+        if (isStartupModalActive()) {
+          pendingAutoUpdateModal = true;
+        } else {
+          showUpdate.value = true;
+        }
       }
     } else if (source === 'manual') {
       updateStatusFailed.value = false;
@@ -2316,13 +2452,15 @@ async function runUpdateCheck(
       updateRelease.value = null;
     }
   } catch (err) {
-    // 自动检查失败保持静默；手动检查展示原因，24 小时内不再自动重试
+    // 自动检查失败保持静默；手动检查展示原因；纯网络失败不锁死手动 5 分钟冷却
     const rateLimited = err instanceof UpdateRateLimitError;
-    saveUpdateCache({
-      ...cache,
-      lastCheckedAt: Date.now(),
-      ...(rateLimited ? { rateLimitedUntil: err.retryAt } : {}),
-    });
+    if (source === 'auto' || rateLimited) {
+      saveUpdateCache({
+        ...cache,
+        lastCheckedAt: Date.now(),
+        ...(rateLimited ? { rateLimitedUntil: err.retryAt } : {}),
+      });
+    }
     logDiagnostics('update', 'warn', errorText(err) || '检查更新失败', {
       code: rateLimited ? 'update-rate-limited' : 'update-check-failed',
       extra: { source, rateLimited },
@@ -2343,10 +2481,16 @@ async function runUpdateCheck(
 }
 
 function checkUpdatesManually() {
-  // 先读取原生后台检查状态：若后台刚检查过/被限流，手动点击也应遵守同一冷却与退避
+  if (manualCheckPending || updateChecking.value) return;
+  manualCheckPending = true;
+  // 先同步原生后台状态（跳过自动抢弹窗，避免提前写入缓存把手动点击反锁 5 分钟）
   void (async () => {
-    await refreshUpdateNotifyStatus();
-    await runUpdateCheck('manual');
+    try {
+      await refreshUpdateNotifyStatus({ skipAutoPrompt: true });
+      await runUpdateCheck('manual');
+    } finally {
+      manualCheckPending = false;
+    }
   })();
 }
 
@@ -2422,8 +2566,13 @@ function openAppearance() {
   appearanceError.value = '';
   updateStatusText.value = '';
   updateStatusFailed.value = false;
+  updateOpenError.value = '';
+  updateNotifyError.value = '';
+  hudError.value = '';
   widgetPrecisionError.value = '';
   void refreshWidgetPrecisionStatus();
+  void refreshHudStatus();
+  void refreshUpdateNotifyStatus({ skipAutoPrompt: true });
   showAppearance.value = true;
 }
 
@@ -2475,8 +2624,11 @@ function clearSplashTimer() {
   }
 }
 
+let dismissingSplashPreview = false;
+
 function dismissSplash() {
   clearSplashTimer();
+  dismissingSplashPreview = splashPreview.value;
   showSplash.value = false;
   splashPreview.value = false;
 }
@@ -2551,7 +2703,11 @@ function toggleSplashEnabled() {
 async function refreshWidgetPrecisionStatus() {
   if (!isNativePlatform) return;
   try {
-    widgetRefreshStatus.value = await getWidgetRefreshStatus();
+    const status = await getWidgetRefreshStatus();
+    widgetRefreshStatus.value = status;
+    if (!status.needsExactAlarmPermission) {
+      widgetPrecisionError.value = '';
+    }
   } catch {
     // 读取状态失败不阻塞外观设置；保留上一次状态/默认关闭
   }
@@ -2730,10 +2886,19 @@ function scheduleClockTick() {
   }, delay);
 }
 
-function refreshOnForeground() {
+let wasDocumentHidden = false;
+let lastForegroundRefreshAt = 0;
+
+function refreshOnForeground(fromHidden: boolean) {
+  const nowMs = Date.now();
+  if (nowMs - lastForegroundRefreshAt < 400) return;
+  lastForegroundRefreshAt = nowMs;
   now.value = new Date();
   scheduleClockTick();
-  syncViewWeekToCurrent(now.value);
+  // 仅当真正从后台切回时才重置周次，避免关闭 window.confirm() 触发 focus 劫持正在查看的周次
+  if (fromHidden) {
+    syncViewWeekToCurrent(now.value);
+  }
   autoCheckForUpdates();
   void refreshWidgetPrecisionStatus();
   void refreshHudStatus();
@@ -2749,17 +2914,32 @@ function scheduleFirstRunGuide() {
   if (!shouldAutoShowGuide()) return;
   const delay = showSplash.value ? 2400 : 900;
   guideTimer = window.setTimeout(() => {
-    if (showGuide.value) return;
+    guideTimer = undefined;
+    if (showGuide.value || !shouldAutoShowGuide()) {
+      guideAutoPending = false;
+      return;
+    }
     showGuide.value = true;
   }, delay);
 }
 
 function handleVisibilityChange() {
-  if (document.visibilityState === 'visible') refreshOnForeground();
+  if (document.visibilityState === 'hidden') {
+    wasDocumentHidden = true;
+    return;
+  }
+  if (document.visibilityState === 'visible') {
+    const fromHidden = wasDocumentHidden;
+    wasDocumentHidden = false;
+    refreshOnForeground(fromHidden);
+  }
 }
 
 function handleWindowFocus() {
-  if (document.visibilityState === 'visible') refreshOnForeground();
+  if (document.visibilityState === 'visible' && wasDocumentHidden) {
+    wasDocumentHidden = false;
+    refreshOnForeground(true);
+  }
 }
 
 watch(
@@ -2774,10 +2954,18 @@ watch(todayNumber, (nextDay, previousDay) => {
   if (selectedDay.value === previousDay) selectedDay.value = nextDay;
 });
 
-// 开屏页关闭后检查是否需要首次询问灵动岛（首次询问必须等开屏页/指导结束）
+// 开屏页关闭后检查是否需要首次询问灵动岛（预览开屏页关闭不触发）
 watch(showSplash, (visible) => {
-  if (!visible) scheduleHudPromptCheck(500);
+  if (visible) return;
+  if (dismissingSplashPreview) {
+    dismissingSplashPreview = false;
+    return;
+  }
+  scheduleHudPromptCheck(500);
+  flushPendingAutoUpdate();
 });
+
+let removeUpdateTapListener: (() => void) | null = null;
 
 onMounted(() => {
   now.value = new Date();
@@ -2792,23 +2980,33 @@ onMounted(() => {
   window.addEventListener('focus', handleWindowFocus);
   document.addEventListener('keydown', onDockMenuKeydown);
   void migrateReminderSchedules(reminders.value);
-  void syncScheduleWidget();
   scheduleFirstRunGuide();
   void refreshHudStatus();
+  void addUpdateNotificationTapListener((status) => {
+    updateNotifyStatus.value = status;
+    void maybeShowUpdateFromBackgroundCheck(true);
+  }).then((unlisten) => {
+    removeUpdateTapListener = unlisten;
+  });
   void initializeUpdateNotify().then(() => {
-    // 已看过引导时，首次询问可在更新初始化后直接安排；若引导即将自动弹出，
-    // 则等 Guide 的 close 事件（onGuideClosed）再安排，避免两层浮层叠加。
     if (!guideAutoPending) scheduleHudPromptCheck(900);
   });
 });
 
 onBeforeUnmount(() => {
   if (clockTimer) window.clearTimeout(clockTimer);
+  if (weekMotionTimer) window.clearTimeout(weekMotionTimer);
+  if (pageMotionTimer) window.clearTimeout(pageMotionTimer);
   if (dayMotionTimer) window.clearTimeout(dayMotionTimer);
+  if (suppressClickTimer) window.clearTimeout(suppressClickTimer);
+  if (toastTimer) window.clearTimeout(toastTimer);
+  if (dockMenuFocusTimer) window.clearTimeout(dockMenuFocusTimer);
   if (autoUpdateTimer) window.clearTimeout(autoUpdateTimer);
   if (guideTimer) window.clearTimeout(guideTimer);
   if (hudPromptTimer) window.clearTimeout(hudPromptTimer);
   clearSplashTimer();
+  removeUpdateTapListener?.();
+  removeUpdateTapListener = null;
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('focus', handleWindowFocus);
   document.removeEventListener('keydown', onDockMenuKeydown);
@@ -3170,17 +3368,41 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 学习作为底部第三个页签，与周课表/每日课程同级；嵌入模式去掉弹层外壳 -->
+      <!-- 学习作为底部第三个页签常驻挂载，切页保留筛选/排序与同步状态，避免卸载重拉触发 BUSY -->
       <LearningSheet
-        v-if="page === 'learning'"
-        :open="true"
+        :open="page === 'learning'"
         embedded
-        @close="switchPage('week', 'prev')"
         @feedback="openLearningFeedback"
       />
       </div>
 
+      <Transition name="dock-menu-fade">
+        <div v-if="dockMenuOpen" class="dock-menu-scrim" @click="closeDockMenu(true)" />
+      </Transition>
+
       <footer class="foot">
+        <Transition name="dock-menu-pop">
+          <nav
+            v-if="dockMenuOpen"
+            ref="dockMenuEl"
+            class="dock-menu-panel"
+            role="menu"
+            aria-label="更多功能"
+          >
+            <p class="dock-menu-title" aria-hidden="true">更多功能</p>
+            <button
+              v-for="item in dockMenuItems"
+              :key="item.id"
+              type="button"
+              class="dock-menu-item"
+              role="menuitem"
+              @click="runDockAction(item.id)"
+            >
+              <span class="dock-menu-item-label">{{ item.label }}</span>
+            </button>
+          </nav>
+        </Transition>
+
         <!--
           底部停靠栏：左侧是页面页签，右侧是方形「更多功能」按钮（与页签同级、固定右下角）。
           学习是第三个页签；导入/分享/提醒/外观等收进右侧菜单，避免底栏堆一排 pill 按钮。
@@ -3245,32 +3467,6 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </footer>
-
-      <Transition name="dock-menu-fade">
-        <div v-if="dockMenuOpen" class="dock-menu-scrim" @click="closeDockMenu(true)" />
-      </Transition>
-
-      <Transition name="dock-menu-pop">
-        <nav
-          v-if="dockMenuOpen"
-          ref="dockMenuEl"
-          class="dock-menu-panel"
-          role="menu"
-          aria-label="更多功能"
-        >
-          <p class="dock-menu-title" aria-hidden="true">更多功能</p>
-          <button
-            v-for="item in dockMenuItems"
-            :key="item.id"
-            type="button"
-            class="dock-menu-item"
-            role="menuitem"
-            @click="runDockAction(item.id)"
-          >
-            <span class="dock-menu-item-label">{{ item.label }}</span>
-          </button>
-        </nav>
-      </Transition>
     </div>
 
     <!-- 课程编辑 -->
@@ -4481,7 +4677,6 @@ onBeforeUnmount(() => {
 .app {
   position: relative;
   height: 100%;
-  isolation: isolate;
 }
 
 .wallpaper {
@@ -4780,10 +4975,10 @@ onBeforeUnmount(() => {
 }
 
 .dock-menu-panel {
-  position: fixed;
+  position: absolute;
   right: 10px;
-  bottom: calc(env(safe-area-inset-bottom) + 68px);
-  z-index: 9;
+  bottom: calc(100% + 12px);
+  z-index: 10;
   width: min(196px, calc(100vw - 20px));
   display: flex;
   flex-direction: column;
@@ -4988,7 +5183,8 @@ onBeforeUnmount(() => {
   transition: none !important;
 }
 
-.grid.course-dragging {
+.grid.course-dragging,
+.grid.course-dragging .course {
   touch-action: none;
 }
 
@@ -5082,7 +5278,7 @@ onBeforeUnmount(() => {
 }
 
 .course {
-  touch-action: none;
+  touch-action: pan-y;
   -webkit-touch-callout: none;
   cursor: grab;
   z-index: 1;
@@ -5376,6 +5572,8 @@ onBeforeUnmount(() => {
 }
 
 .foot {
+  position: relative;
+  z-index: 9;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -5390,7 +5588,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   background: rgba(20, 25, 40, 0.45);
   animation: overlay-in 160ms ease-out;
 }
@@ -6457,9 +6656,10 @@ onBeforeUnmount(() => {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(20px + env(safe-area-inset-bottom));
+  bottom: calc(68px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 20;
+  pointer-events: none;
   max-width: min(92vw, 520px);
   padding: 10px 14px;
   border-radius: 10px;
@@ -6509,11 +6709,6 @@ onBeforeUnmount(() => {
 
 .has-wallpaper .tab.active {
   color: var(--brand);
-}
-
-.has-wallpaper .dock {
-  background: rgba(255, 255, 255, 0.66);
-  border-top-color: rgba(255, 255, 255, 0.55);
 }
 
 .has-wallpaper .editor {
@@ -6642,14 +6837,6 @@ onBeforeUnmount(() => {
 
 .liquid-glass .tab.active {
   color: var(--brand);
-}
-
-.liquid-glass .dock {
-  background: rgba(255, 255, 255, 0.42);
-  border-top-color: rgba(255, 255, 255, 0.6);
-  box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.08);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  backdrop-filter: blur(14px) saturate(160%);
 }
 
 .liquid-glass .editor {

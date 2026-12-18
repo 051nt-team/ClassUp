@@ -12,6 +12,7 @@ export function parseWeeks(text: string): number[] | undefined {
 
   const normalized = raw
     .replace(/[，、;；]/g, ',')
+    .replace(/[~～–—－]/g, '-')
     .replace(/[（()）\s]/g, '')
     .replace(/周/g, '');
 

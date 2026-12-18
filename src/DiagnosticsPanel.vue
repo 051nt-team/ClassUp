@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
   buildFeedbackIssueUrl,
   buildFeedbackMailto,
@@ -8,6 +8,7 @@ import {
   diagnosticsCount,
   environmentSummary,
 } from './diagnostics';
+import { FEEDBACK_EMAIL } from './guide';
 import { openExternal } from './external';
 
 /**
@@ -40,6 +41,7 @@ const emit = defineEmits<{
 const note = ref('');
 const subject = ref('');
 const copied = ref(false);
+let copiedTimer: number | undefined;
 const error = ref('');
 const busy = ref(false);
 /** 本地日志不是响应式数据；用 revision 触发重新读取/生成报告（打开、清空后刷新） */
@@ -75,11 +77,16 @@ function close(): void {
 
 async function writeClipboard(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Android WebView 下若 clipboard API 报 NotAllowedError，继续走 execCommand 兜底
+    }
   }
   const el = document.createElement('textarea');
   el.value = text;
+  el.setAttribute('readonly', '');
   el.style.position = 'fixed';
   el.style.opacity = '0';
   document.body.appendChild(el);
@@ -95,13 +102,24 @@ async function copyAll(): Promise<void> {
   try {
     await writeClipboard(report.value.text);
     copied.value = true;
-    window.setTimeout(() => (copied.value = false), 2000);
+    if (copiedTimer) window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => {
+      copied.value = false;
+      copiedTimer = undefined;
+    }, 2000);
   } catch {
     error.value = '复制失败，请长按上方文本框手动全选复制';
   } finally {
     busy.value = false;
   }
 }
+
+onBeforeUnmount(() => {
+  if (copiedTimer) {
+    window.clearTimeout(copiedTimer);
+    copiedTimer = undefined;
+  }
+});
 
 async function sendMail(): Promise<void> {
   busy.value = true;
@@ -122,11 +140,11 @@ async function sendMail(): Promise<void> {
       await writeClipboard(report.value.text);
       copied.value = true;
       error.value =
-        '没有找到可用的邮件应用。诊断内容已复制，可以手动发送到 2391518106@qq.com。';
+        `没有找到可用的邮件应用。诊断内容已复制，可以手动发送到 ${FEEDBACK_EMAIL}。`;
     } catch {
       error.value =
         (err instanceof Error ? err.message : '无法打开邮件应用') +
-        '，请手动复制上方内容发送到 2391518106@qq.com';
+        `，请手动复制上方内容发送到 ${FEEDBACK_EMAIL}`;
     }
   } finally {
     busy.value = false;
@@ -153,7 +171,7 @@ async function sendIssue(): Promise<void> {
       await writeClipboard(report.value.text);
       copied.value = true;
       error.value =
-        '无法打开 GitHub Issue 页面，诊断内容已复制；也可以改发邮件到 2391518106@qq.com。';
+        `无法打开 GitHub Issue 页面，诊断内容已复制；也可以改发邮件到 ${FEEDBACK_EMAIL}。`;
     } catch {
       error.value =
         (err instanceof Error ? err.message : '无法打开 GitHub Issue 页面') +
