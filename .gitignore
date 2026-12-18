@@ -18,12 +18,22 @@ android/app/build/
 android/app/release/
 android/local.properties
 android/.idea/
+android/.vscode-libs/
+android/.vscode-java-out/
 android/app/src/main/assets/public/
 *.iml
 .idea/
-# VS Code：只共享构建任务，不提交个人设置
+.classpath
+.project
+.settings/
+android/.classpath
+android/.project
+android/.settings/
+# VS Code：共享构建任务、Java/Vue 语言服务器配置与推荐扩展，忽略个人文件
 .vscode/*
 !.vscode/tasks.json
+!.vscode/settings.json
+!.vscode/extensions.json
 .DS_Store
 
 # 构建产物 / 签名文件不要提交

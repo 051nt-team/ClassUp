@@ -62,3 +62,289 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+
+// ---------------------------------------------------------------------------
+// VS Code Java 语言服务器（redhat.java / JDT.LS）零污染依赖导出
+// ---------------------------------------------------------------------------
+// 不引入 eclipse 插件、不改写任何 Android Studio 配置；直接复用 AGP 已解析的
+// compileDebugJavaWithJavac / compileDebugUnitTestJavaWithJavac 类路径，把
+// android.jar（剔除与 JDK 21 冲突的 split package）、androidx/zxing/capacitor
+// 拆包后的 classes.jar 与 R.jar 导出到 .gitignore 忽略的 android/.vscode-libs/。
+tasks.register('exportVscodeJavaLibs') {
+    group = 'ide'
+    description = 'Export Android compile/test JARs to android/.vscode-libs for VS Code Java language server (without affecting Android Studio).'
+    dependsOn 'compileDebugJavaWithJavac', 'compileDebugUnitTestJavaWithJavac'
+
+    def sdkBootClasspathProvider = androidComponents.sdkComponents.bootClasspath
+
+    doLast {
+        def outDir = rootProject.file('.vscode-libs')
+        def sourcesDir = new File(outDir, 'sources')
+        outDir.mkdirs()
+        sourcesDir.mkdirs()
+
+        def mainCompile = tasks.named('compileDebugJavaWithJavac', JavaCompile).get()
+        def testCompile = tasks.named('compileDebugUnitTestJavaWithJavac', JavaCompile).get()
+        def appBuildCanonical = layout.buildDirectory.get().asFile.canonicalPath + File.separator
+
+        def sha256File = { File f ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            f.withInputStream { is ->
+                byte[] buf = new byte[65536]
+                int n
+                while ((n = is.read(buf)) > 0) {
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().encodeHex().toString()
+        }
+        def shortHash = { String s ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            return md.digest(s.getBytes('UTF-8')).encodeHex().toString().substring(0, 8)
+        }
+        def sameContent = { File a, File b ->
+            if (!a.exists() || !b.exists() || a.length() != b.length()) return false
+            return sha256File(a) == sha256File(b)
+        }
+        def copyIfChanged = { File src, File dest ->
+            if (sameContent(src, dest)) return false
+            try {
+                java.nio.file.Files.copy(
+                    src.toPath(),
+                    dest.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+                return true
+            } catch (IOException ex) {
+                throw new GradleException(
+                    "Cannot update locked JAR '${dest.name}'. Close VS Code (or stop the Java Language Server) and re-run sync-vscode.bat.",
+                    ex
+                )
+            }
+        }
+
+        def desiredJars = new LinkedHashSet<String>()
+        int writtenCount = 0
+
+        // 1) 导出 android.jar（剔除与 JDK 21 标准模块冲突的 java.*/javax.*/org.w3c.*/org.xml.*，
+        //    保留全部 android.* / dalvik.* / com.android.* / org.json.* / org.xmlpull.* / org.apache.*）
+        def bootFiles = new LinkedHashSet<File>()
+        if (sdkBootClasspathProvider != null) {
+            sdkBootClasspathProvider.get().each { bootFiles.add(it.asFile) }
+        }
+        if (bootFiles.isEmpty() && mainCompile.options.bootstrapClasspath != null) {
+            bootFiles.addAll(mainCompile.options.bootstrapClasspath.files)
+        }
+        if (bootFiles.isEmpty()) {
+            throw new GradleException('Unable to resolve Android SDK bootClasspath (android.jar).')
+        }
+        def bootCanonicalPaths = new HashSet<String>()
+        bootFiles.each { File f -> bootCanonicalPaths.add(f.canonicalPath) }
+
+        def strippedPrefixes = ['java/', 'javax/', 'org/w3c/', 'org/xml/', 'sun/', 'com/sun/']
+        boolean hasAndroidOrgJson = false
+        int bootIndex = 0
+        bootFiles.each { File jarFile ->
+            if (!jarFile.exists() || !jarFile.isFile() || !jarFile.name.endsWith('.jar')) return
+            def targetName = String.format('%03d-sdk-%s', bootIndex, jarFile.name)
+            def targetFile = new File(outDir, targetName)
+
+            // 先检查目标文件是否可增量复用（避免 Windows 下 VS Code 占用句柄时无谓重写 27MB SDK 包）
+            if (targetFile.exists() && targetFile.length() > 100_000L && targetFile.lastModified() >= jarFile.lastModified()) {
+                def existingZf = new java.util.zip.ZipFile(targetFile)
+                try {
+                    if (existingZf.getEntry('org/json/JSONObject.class') != null) {
+                        hasAndroidOrgJson = true
+                    }
+                } finally {
+                    existingZf.close()
+                }
+                desiredJars.add(targetName)
+                bootIndex++
+                return
+            }
+
+            def tmpFile = new File(outDir, ".tmp-${targetName}")
+            int writtenEntries = 0
+            def zf = new java.util.zip.ZipFile(jarFile)
+            try {
+                def jos = new java.util.jar.JarOutputStream(new FileOutputStream(tmpFile))
+                try {
+                    def seen = new HashSet<String>()
+                    def entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        def entry = entries.nextElement()
+                        def name = entry.name
+                        if (entry.isDirectory() || !seen.add(name)) continue
+                        if (name.equals('META-INF/MANIFEST.MF') || name.startsWith('META-INF/')) continue
+                        if (strippedPrefixes.any { name.startsWith(it) }) continue
+                        if (name == 'org/json/JSONObject.class') hasAndroidOrgJson = true
+                        jos.putNextEntry(new java.util.jar.JarEntry(name))
+                        def is = zf.getInputStream(entry)
+                        try {
+                            is.transferTo(jos)
+                        } finally {
+                            is.close()
+                        }
+                        jos.closeEntry()
+                        writtenEntries++
+                    }
+                } finally {
+                    jos.close()
+                }
+            } finally {
+                zf.close()
+            }
+            if (writtenEntries == 0) {
+                tmpFile.delete()
+            } else {
+                try {
+                    if (copyIfChanged(tmpFile, targetFile)) {
+                        writtenCount++
+                    }
+                } finally {
+                    tmpFile.delete()
+                }
+                desiredJars.add(targetName)
+                bootIndex++
+            }
+        }
+
+        // 2) 收集 main 编译类路径（含 R.jar、androidx、zxing、capacitor-android 等）
+        //    以及 test 外部依赖（排除已清洗导出的 bootClasspath 与 :app 自身编译产物，
+        //    避免未剔包的 android.jar 触发 JDT.LS 模块冲突或抢占源码跳转）。
+        def classpathEntries = new LinkedHashSet<File>()
+        def addClasspathFile = { File f, boolean skipAppBuild ->
+            if (!f.exists()) return
+            def canon = f.canonicalPath
+            if (bootCanonicalPaths.contains(canon)) return
+            def lowerName = f.name.toLowerCase(Locale.ROOT)
+            if (lowerName == 'android.jar' || lowerName == 'core-lambda-stubs.jar') return
+            if (skipAppBuild && canon.startsWith(appBuildCanonical)) return
+            if (skipAppBuild && hasAndroidOrgJson && lowerName.startsWith('json-')) return
+            classpathEntries.add(f)
+        }
+        mainCompile.classpath.files.each { File f -> addClasspathFile(f, false) }
+        testCompile.classpath.files.each { File f -> addClasspathFile(f, true) }
+
+        def packDirToJar = { File dir, File destJar ->
+            def jos = new java.util.jar.JarOutputStream(new FileOutputStream(destJar))
+            try {
+                def basePath = dir.toPath()
+                def files = new ArrayList<File>()
+                dir.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+                    if (f.name.endsWith('.class')) files.add(f)
+                }
+                files.sort { it.canonicalPath }
+                files.each { File f ->
+                    def rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
+                    def je = new java.util.jar.JarEntry(rel)
+                    je.setTime(0L)
+                    jos.putNextEntry(je)
+                    f.withInputStream { it.transferTo(jos) }
+                    jos.closeEntry()
+                }
+            } finally {
+                jos.close()
+            }
+        }
+
+        classpathEntries.each { File entry ->
+            if (!entry.exists()) return
+            def canon = entry.canonicalPath.replace('\\', '/')
+            def safeParent = (entry.parentFile?.name ?: 'lib').replaceAll('[^A-Za-z0-9._-]', '_')
+            String targetName
+            if (canon.contains('/@capacitor/android/') || canon.contains('/capacitor-android/')) {
+                targetName = 'capacitor-android.jar'
+            } else if (canon.contains('/@capacitor/local-notifications/') || canon.contains('/capacitor-local-notifications/')) {
+                targetName = 'capacitor-local-notifications.jar'
+            } else if (entry.canonicalPath.startsWith(appBuildCanonical) && entry.name.equalsIgnoreCase('R.jar')) {
+                targetName = '001-app-R.jar'
+            } else if (entry.isFile() && entry.name.endsWith('.jar')) {
+                def baseName = entry.name.replaceAll('[^A-Za-z0-9._-]', '_')
+                if (baseName.equalsIgnoreCase('classes.jar') || baseName.equalsIgnoreCase('R.jar')) {
+                    targetName = "${safeParent}-${shortHash(canon)}-${baseName}"
+                } else {
+                    targetName = baseName
+                }
+            } else if (entry.isDirectory()) {
+                targetName = "dir-${safeParent}-${shortHash(canon)}.jar"
+            } else {
+                return
+            }
+
+            if (desiredJars.contains(targetName)) {
+                targetName = "${shortHash(canon)}-${targetName}"
+            }
+            desiredJars.add(targetName)
+
+            def dest = new File(outDir, targetName)
+            if (entry.isDirectory()) {
+                def tmpDirJar = new File(outDir, ".tmp-${targetName}")
+                try {
+                    packDirToJar(entry, tmpDirJar)
+                    if (copyIfChanged(tmpDirJar, dest)) {
+                        writtenCount++
+                    }
+                } finally {
+                    tmpDirJar.delete()
+                }
+            } else {
+                if (copyIfChanged(entry, dest)) {
+                    writtenCount++
+                }
+            }
+        }
+
+        // 清理已不再使用的旧 JAR（若被 IDE 暂时占用仅告警不中断）
+        outDir.listFiles()?.each { File existing ->
+            if (!existing.isFile()) return
+            if (existing.name.startsWith('.tmp-')) {
+                existing.delete()
+                return
+            }
+            if (existing.name.endsWith('.jar') && !desiredJars.contains(existing.name)) {
+                if (!existing.delete()) {
+                    logger.warn("Could not remove stale JAR '${existing.name}' (locked by another process).")
+                }
+            }
+        }
+
+        // 3) 打包 Capacitor 原生 Java 源码供 VS Code Ctrl+点击直接看源码注释
+        def zipJavaSources = { File srcRoot, File destZip ->
+            if (!srcRoot.exists() || !srcRoot.isDirectory()) return
+            def tmpZip = new File(sourcesDir, ".tmp-${destZip.name}")
+            try {
+                def jos = new java.util.jar.JarOutputStream(new FileOutputStream(tmpZip))
+                try {
+                    def basePath = srcRoot.toPath()
+                    def files = new ArrayList<File>()
+                    srcRoot.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+                        if (f.name.endsWith('.java')) files.add(f)
+                    }
+                    files.sort { it.canonicalPath }
+                    files.each { File f ->
+                        def rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
+                        def je = new java.util.jar.JarEntry(rel)
+                        je.setTime(0L)
+                        jos.putNextEntry(je)
+                        f.withInputStream { it.transferTo(jos) }
+                        jos.closeEntry()
+                    }
+                } finally {
+                    jos.close()
+                }
+                copyIfChanged(tmpZip, destZip)
+            } finally {
+                tmpZip.delete()
+            }
+        }
+        def repoRoot = rootProject.projectDir.parentFile
+        zipJavaSources(
+            new File(repoRoot, 'node_modules/@capacitor/android/capacitor/src/main/java'),
+            new File(sourcesDir, 'capacitor-android-sources.jar')
+        )
+
+        println "Synced ${desiredJars.size()} JARs (${writtenCount} updated) to ${outDir} for VS Code Java IntelliSense."
+    }
+}

@@ -1,0 +1,20 @@
+{
+  "java.import.gradle.enabled": false,
+  "java.import.maven.enabled": false,
+  "java.configuration.updateBuildConfiguration": "disabled",
+  "java.project.sourcePaths": [
+    "android/app/src/main/java",
+    "android/app/src/test/java"
+  ],
+  "java.project.outputPath": "android/.vscode-java-out",
+  "java.project.referencedLibraries": {
+    "include": [
+      "android/.vscode-libs/*.jar"
+    ],
+    "sources": {
+      "android/.vscode-libs/capacitor-android.jar": "android/.vscode-libs/sources/capacitor-android-sources.jar"
+    }
+  },
+  "java.compile.nullAnalysis.mode": "disabled",
+  "typescript.tsdk": "node_modules/typescript/lib"
+}

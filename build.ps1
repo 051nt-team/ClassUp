@@ -26,6 +26,10 @@
 .PARAMETER SkipDeps
     Do not run npm install even when node_modules looks stale.
 
+.PARAMETER SyncVscode
+    Export Android SDK/AAR/R.jar compile dependencies into android/.vscode-libs/
+    for VS Code Java IntelliSense (redhat.java) without touching Android Studio.
+
 .EXAMPLE
     .\build.ps1
 
@@ -34,6 +38,9 @@
 
 .EXAMPLE
     .\build.ps1 -Release
+
+.EXAMPLE
+    .\build.ps1 -SyncVscode
 #>
 [CmdletBinding()]
 param(
@@ -42,7 +49,8 @@ param(
     [switch]$Install,
     [string]$Device = '',
     [switch]$Clean,
-    [switch]$SkipDeps
+    [switch]$SkipDeps,
+    [switch]$SyncVscode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,9 +65,14 @@ if ($WebOnly -and $Install) {
     Write-Host 'ERROR: -Install cannot be used with -WebOnly.' -ForegroundColor Red
     exit 1
 }
+if ($SyncVscode -and ($Release -or $WebOnly -or $Install)) {
+    Write-Host 'ERROR: -SyncVscode cannot be combined with -Release, -WebOnly, or -Install.' -ForegroundColor Red
+    exit 1
+}
 
 $script:Step = 0
-if ($WebOnly) { $script:TotalSteps = 2 }
+if ($SyncVscode) { $script:TotalSteps = 2 }
+elseif ($WebOnly) { $script:TotalSteps = 2 }
 elseif ($Install) { $script:TotalSteps = 6 }
 else { $script:TotalSteps = 5 }
 $script:StartedAt = Get-Date
@@ -299,6 +312,21 @@ if ($SkipDeps) {
     Invoke-Tool -FilePath $npmCmd -Arguments @('install', '--no-audit', '--no-fund')
 } else {
     Write-Host 'Dependencies look up to date; skipping npm install.' -ForegroundColor DarkGray
+}
+
+if ($SyncVscode) {
+    Write-Step 'Exporting Android compile JARs for VS Code Java IntelliSense'
+    Push-Location -LiteralPath (Join-Path $ProjectRoot 'android')
+    try {
+        Invoke-Tool -FilePath '.\gradlew.bat' -Arguments @(':app:exportVscodeJavaLibs', '--console=plain')
+    } finally {
+        Pop-Location
+    }
+    $elapsed = [math]::Round(((Get-Date) - $script:StartedAt).TotalSeconds, 1)
+    Write-Host ''
+    Write-Host ('VS Code Java IntelliSense synced in ' + $elapsed + ' s.') -ForegroundColor Green
+    Write-Host 'Next: reload VS Code (or run "Java: Clean Java Language Server Workspace") so redhat.java picks up android/.vscode-libs/*.jar.' -ForegroundColor Cyan
+    exit 0
 }
 
 # ---------------------------------------------------------------------------
