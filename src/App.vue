@@ -95,9 +95,39 @@ import type { SharedTimetable } from './share';
 import { renderShareQrForTimetable } from './share-qr';
 import { scanQrCode, shareQrImage as shareQrImageNative } from './share-native';
 import LearningSheet from './LearningSheet.vue';
+import Guide from './Guide.vue';
+import DiagnosticsPanel from './DiagnosticsPanel.vue';
+import HudPrompt from './HudPrompt.vue';
+import { shouldAutoShowGuide } from './guide';
+import { logDiagnostics } from './diagnostics';
 import {
+  createDefaultHudStatus,
+  getHudStatus,
+  markHudPrompted,
+  openHudLiveUpdateSettings as openHudLiveUpdateSettingsNative,
+  requestOverlayPermission,
+  setHudIslandMode,
+  setIslandEnabled,
+  setReminderEnabled,
+  shouldPromptHud,
+  syncHudSchedule,
+} from './hud';
+import type { HudStatus } from './hud';
+import {
+  configureUpdateNotify,
+  createDefaultUpdateNotifyStatus,
+  getUpdateNotifyStatus,
+  openNotificationSettings,
+  setUpdateNotifyEnabled,
+} from './update-notify';
+import type { UpdateNotifyStatus } from './update-notify';
+import {
+  AUTO_CHECK_INTERVAL_MS,
   FALLBACK_UPDATE,
+  MANUAL_CHECK_COOLDOWN_MS,
+  UpdateRateLimitError,
   checkForUpdate,
+  isNewerVersion,
   loadUpdateCache,
   openExternalUrl,
   saveUpdateCache,
@@ -131,8 +161,11 @@ const updateStatusFailed = ref(false);
 const updateOpenError = ref('');
 let autoUpdateTimer: number | undefined;
 
-type Page = 'week' | 'day';
+type Page = 'week' | 'day' | 'learning';
 type MotionDirection = 'next' | 'prev';
+
+/** 底部页签顺序，与模板中的三个 tab 一一对应；切页动画/手势用同一份顺序 */
+const PAGE_ORDER: Page[] = ['week', 'day', 'learning'];
 
 function errorText(err: unknown): string {
   if (err && typeof err === 'object' && 'message' in err) {
@@ -541,7 +574,12 @@ function changeWeek(delta: number) {
 
 function switchPage(next: Page, direction?: MotionDirection) {
   if (page.value === next) return;
-  playPageMotion(direction ?? (next === 'day' ? 'next' : 'prev'));
+  dockMenuOpen.value = false;
+  const fromIndex = PAGE_ORDER.indexOf(page.value);
+  const nextIndex = PAGE_ORDER.indexOf(next);
+  playPageMotion(
+    direction ?? (nextIndex >= fromIndex ? 'next' : 'prev'),
+  );
   page.value = next;
 }
 
@@ -753,8 +791,9 @@ function attachHorizontalSwipe(event: PointerEvent, options: SwipeOptions) {
 }
 
 function pageDragFactor(dx: number): number {
-  if (page.value === 'week' && dx > 0) return 0.1;
-  if (page.value === 'day' && dx < 0) return 0.1;
+  const index = PAGE_ORDER.indexOf(page.value);
+  if (index === 0 && dx > 0) return 0.1;
+  if (index === PAGE_ORDER.length - 1 && dx < 0) return 0.1;
   return 0.32;
 }
 
@@ -765,10 +804,15 @@ function weekDragFactor(dx: number): number {
 }
 
 function onPagePointerDown(event: PointerEvent) {
+  if (dockMenuOpen.value) return;
   attachHorizontalSwipe(event, {
     onSwipe: (dx) => {
-      if (dx < 0 && page.value === 'week') switchPage('day', 'next');
-      else if (dx > 0 && page.value === 'day') switchPage('week', 'prev');
+      const index = PAGE_ORDER.indexOf(page.value);
+      if (dx < 0 && index < PAGE_ORDER.length - 1) {
+        switchPage(PAGE_ORDER[index + 1], 'next');
+      } else if (dx > 0 && index > 0) {
+        switchPage(PAGE_ORDER[index - 1], 'prev');
+      }
     },
     dragElement: pageViewportEl.value,
     dragFactor: pageDragFactor,
@@ -1288,7 +1332,495 @@ async function submitImport() {
 // ---------- 课表分享与分享码导入 ----------
 
 const showShare = ref(false);
-const showLearning = ref(false);
+const showGuide = ref(false);
+const showDiagnostics = ref(false);
+const diagnosticsNote = ref('');
+
+// ---------- 灵动岛 / 悬浮提醒（首次询问 + 外观设置） ----------
+
+const showHudPrompt = ref(false);
+const hudPromptBusy = ref(false);
+const hudPromptError = ref('');
+const hudStatus = ref<HudStatus>(createDefaultHudStatus());
+const hudBusy = ref(false);
+const hudError = ref('');
+let hudPromptTimer: number | undefined;
+let guideAutoPending = false;
+/** 与 HUD 提示文案保持一致：上课前 30 分钟开始显示胶囊/课前悬浮提醒 */
+const HUD_LEAD_MINUTES = 30;
+
+// ---------- 新版本摘要通知（原生后台检查 GitHub Release） ----------
+
+const updateNotifyStatus = ref<UpdateNotifyStatus>(createDefaultUpdateNotifyStatus());
+const updateNotifyBusy = ref(false);
+const updateNotifyError = ref('');
+let lastLoggedUpdateNotifyError = '';
+let lastLoggedHudError = '';
+
+// ---------- 右下角方形菜单：与底部页签同级，收纳导入/分享/学习/提醒/外观 ----------
+
+interface DockMenuItem {
+  id: 'import' | 'share' | 'reminders' | 'appearance' | 'guide' | 'diagnostics';
+  label: string;
+}
+
+/**
+ * 菜单项顺序按使用频率排：导入/分享最常用，外观与帮助靠后。
+ * 学习已作为底部第三个页签，不再放进菜单；菜单列表只显示文字、竖向排列。
+ * 用集中配置而不是散落的按钮，后续加功能只需往这里加一项。
+ */
+const dockMenuItems: DockMenuItem[] = [
+  { id: 'import', label: '导入课表' },
+  { id: 'share', label: '分享课表' },
+  { id: 'reminders', label: '时间提醒' },
+  { id: 'appearance', label: '外观' },
+  { id: 'guide', label: '使用指导' },
+  { id: 'diagnostics', label: '诊断反馈' },
+];
+
+const dockMenuOpen = ref(false);
+const dockMenuEl = ref<HTMLElement | null>(null);
+const dockMenuBtnEl = ref<HTMLButtonElement | null>(null);
+
+function openDockMenu() {
+  dockMenuOpen.value = true;
+  // 菜单打开后把焦点移到第一项，键盘/读屏用户可以直接选择
+  window.setTimeout(() => {
+    dockMenuEl.value?.querySelector<HTMLButtonElement>('button')?.focus();
+  }, 30);
+}
+
+function closeDockMenu(restoreFocus = false) {
+  if (!dockMenuOpen.value) return;
+  dockMenuOpen.value = false;
+  if (restoreFocus) dockMenuBtnEl.value?.focus();
+}
+
+function toggleDockMenu() {
+  if (dockMenuOpen.value) closeDockMenu(true);
+  else openDockMenu();
+}
+
+function runDockAction(id: DockMenuItem['id']) {
+  // 先收起菜单再执行动作，避免菜单浮层和弹窗叠在一起
+  dockMenuOpen.value = false;
+  diagnosticsNote.value = '';
+  switch (id) {
+    case 'import':
+      openImport();
+      break;
+    case 'share':
+      openShare('share');
+      break;
+    case 'reminders':
+      openReminders();
+      break;
+    case 'appearance':
+      openAppearance();
+      break;
+    case 'guide':
+      showGuide.value = true;
+      break;
+    case 'diagnostics':
+      showDiagnostics.value = true;
+      break;
+  }
+}
+
+/** 打开诊断面板；note 用于从学习页等位置带着上下文进来 */
+function openDiagnostics(note = '') {
+  dockMenuOpen.value = false;
+  showAppearance.value = false;
+  diagnosticsNote.value = note;
+  showDiagnostics.value = true;
+}
+
+/** 「设置 → 使用指导」：随时回放基础引导，不改变已读状态判定（回放本身是用户主动行为） */
+function playGuideFromAbout() {
+  showAppearance.value = false;
+  showGuide.value = true;
+}
+
+/** 学习页「反馈此问题」：关掉学习页，带着同步上下文打开诊断面板 */
+function openLearningFeedback(note: string) {
+  openDiagnostics(note);
+}
+
+// ---------- 灵动岛 / 悬浮提醒：首次询问与设置 ----------
+
+async function refreshHudStatus() {
+  try {
+    const status = await getHudStatus();
+    hudStatus.value = status;
+    if (status.lastError && status.lastError !== lastLoggedHudError) {
+      lastLoggedHudError = status.lastError;
+      logDiagnostics('hud', 'warn', status.lastError, { code: 'hud-native-error' });
+    }
+  } catch {
+    // 原生异常时保留上一次状态；HUD 是辅助能力，不能影响主流程
+  }
+}
+
+function scheduleHudPromptCheck(delay = 500) {
+  if (!isNativePlatform) return;
+  if (hudPromptTimer) window.clearTimeout(hudPromptTimer);
+  hudPromptTimer = window.setTimeout(() => {
+    void checkHudPrompt();
+  }, delay);
+}
+
+/**
+ * 首次询问「是否启用灵动岛」：必须等开屏页和首次使用指导都关闭后再弹，
+ * 并且只在原生记录 prompted=false 时弹一次；用户在弹层里点过任一按钮后不再主动询问。
+ */
+async function checkHudPrompt() {
+  if (
+    !isNativePlatform ||
+    showSplash.value ||
+    showGuide.value ||
+    guideAutoPending ||
+    showHudPrompt.value
+  ) {
+    return;
+  }
+  await refreshHudStatus();
+  if (showSplash.value || showGuide.value || showHudPrompt.value) return;
+  // 用户已经在设置里手动启用任意一项时，不再用首次询问打扰（同时视为已询问）
+  if (hudStatus.value.islandEnabled || hudStatus.value.reminderEnabled) return;
+  if (shouldPromptHud(hudStatus.value)) {
+    hudPromptError.value = '';
+    showHudPrompt.value = true;
+  }
+}
+
+function onGuideClosed() {
+  guideAutoPending = false;
+  scheduleHudPromptCheck(350);
+}
+
+async function enableHudFromPrompt(mode: 'system' | 'custom' = 'system') {
+  if (hudPromptBusy.value) return;
+  hudPromptBusy.value = true;
+  hudPromptError.value = '';
+  try {
+    await markHudPrompted();
+    // 系统实时胶囊/常驻通知需要通知权限；用户拒绝通知不阻塞后续授权
+    try {
+      await prepareNotificationPermission();
+    } catch {
+      // 用户拒绝通知时仍可继续
+    }
+    await setHudIslandMode(mode);
+    let status = await setIslandEnabled(true);
+    hudStatus.value = status;
+    showHudPrompt.value = false;
+    if (mode === 'custom' && status.needsOverlayPermission && !status.overlayAllowed) {
+      const result = await requestOverlayPermission();
+      hudStatus.value = await getHudStatus();
+      if (!result.opened && !result.overlayAllowed && result.reason !== 'already_allowed') {
+        hudPromptError.value =
+          '无法打开系统悬浮窗权限页，请到「系统设置 → 应用 → 特殊应用权限 → 显示在其他应用的上层」中手动允许 ClassUp。';
+        showHudPrompt.value = true;
+      } else if (!result.overlayAllowed) {
+        showToast('请在系统设置中允许“显示在其他应用的上层”，返回 App 后生效');
+      }
+    } else if (mode === 'system') {
+      if (!status.liveUpdateSupported) {
+        showToast('当前系统不支持系统实时胶囊，已开启常驻通知；可在外观中改用自定义悬浮胶囊');
+      } else if (!status.promotedAllowed) {
+        // 系统胶囊需要用户允许「实时更新」；打开系统设置页，返回后 getStatus 会重新 post 通知
+        const result = await openHudLiveUpdateSettingsNative();
+        if (result.opened) {
+          showToast('请在系统设置中允许 ClassUp 的“实时更新”，返回后生效');
+        } else {
+          showToast('已开启系统实时胶囊；如未显示，请到系统通知设置中允许“实时更新”');
+        }
+      } else {
+        showToast('系统实时胶囊已开启');
+      }
+    } else {
+      showToast('自定义悬浮胶囊已开启');
+    }
+    await refreshHudStatus();
+  } catch (err) {
+    hudPromptError.value = errorText(err) || '开启实时胶囊失败，请稍后重试';
+    logDiagnostics('hud', 'error', hudPromptError.value, { code: 'hud-enable-failed' });
+    showHudPrompt.value = true;
+  } finally {
+    hudPromptBusy.value = false;
+  }
+}
+
+async function skipHudPrompt() {
+  if (hudPromptBusy.value) return;
+  showHudPrompt.value = false;
+  hudPromptError.value = '';
+  try {
+    hudStatus.value = await markHudPrompted();
+  } catch {
+    // 记录失败最多导致下次再问一次，不影响使用
+  }
+}
+
+async function requestHudOverlay() {
+  if (hudBusy.value) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  try {
+    const result = await requestOverlayPermission();
+    if (!result.opened && !result.overlayAllowed && result.reason !== 'already_allowed') {
+      hudError.value =
+        '无法打开悬浮窗权限页，请到系统设置 → 应用 → 特殊应用权限 → 显示在其他应用的上层中手动允许 ClassUp。';
+    } else if (!result.overlayAllowed) {
+      showToast('请在系统设置中允许“显示在其他应用的上层”，返回 App 后生效');
+    }
+    await refreshHudStatus();
+  } catch (err) {
+    hudError.value = errorText(err) || '打开悬浮窗权限设置失败';
+    logDiagnostics('hud', 'error', hudError.value, { code: 'hud-overlay-settings-failed' });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
+async function toggleHudIsland() {
+  if (hudBusy.value) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  try {
+    const next = !hudStatus.value.islandEnabled;
+    if (next) {
+      // 用户主动在设置中开启，等价于已回答首次询问，避免下次启动再弹
+      try {
+        await markHudPrompted();
+      } catch {
+        // 忽略：最多下次再询问一次
+      }
+    }
+    const status = await setIslandEnabled(next);
+    hudStatus.value = status;
+    if (next && status.needsOverlayPermission && !status.overlayAllowed) {
+      await requestHudOverlay();
+    } else if (next) {
+      showToast(
+        status.islandMode === 'system'
+          ? status.liveUpdateSupported && !status.promotedAllowed
+            ? '已开启系统实时胶囊；请在“系统实时更新设置”中允许实时更新'
+            : '系统实时胶囊已开启'
+          : '自定义悬浮胶囊已开启',
+      );
+    } else {
+      showToast('实时胶囊已关闭');
+    }
+  } catch (err) {
+    hudError.value = errorText(err) || '切换实时胶囊失败';
+    logDiagnostics('hud', 'error', hudError.value, { code: 'hud-island-toggle-failed' });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
+/** 切换胶囊样式：系统实时胶囊（Live Updates/厂商胶囊）与自定义悬浮胶囊；不改变总开关。 */
+async function changeHudMode(mode: 'system' | 'custom') {
+  if (hudBusy.value || hudStatus.value.islandMode === mode) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  try {
+    try {
+      await markHudPrompted();
+    } catch {
+      // 忽略
+    }
+    const wasEnabled = hudStatus.value.islandEnabled;
+    const status = await setHudIslandMode(mode);
+    hudStatus.value = status;
+    if (wasEnabled && mode === 'custom' && status.needsOverlayPermission && !status.overlayAllowed) {
+      await requestHudOverlay();
+    } else if (mode === 'system') {
+      if (!status.liveUpdateSupported) {
+        showToast('当前系统不支持系统实时胶囊；可继续使用自定义悬浮胶囊');
+      } else if (wasEnabled && !status.promotedAllowed) {
+        showToast('已切换为系统胶囊；请在“系统实时更新设置”中允许实时更新');
+      } else {
+        showToast('已切换为系统实时胶囊');
+      }
+    } else {
+      showToast('已切换为自定义悬浮胶囊');
+    }
+    await refreshHudStatus();
+  } catch (err) {
+    hudError.value = errorText(err) || '切换胶囊样式失败';
+    logDiagnostics('hud', 'error', hudError.value, { code: 'hud-mode-toggle-failed' });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
+/** 打开系统「实时更新 / Live updates」授权页；返回后刷新状态并重新 post 通知。 */
+async function openHudLiveUpdateSettings() {
+  if (hudBusy.value) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  try {
+    const result = await openHudLiveUpdateSettingsNative();
+    if (!result.opened) {
+      hudError.value =
+        '无法打开系统“实时更新”设置页，请到 系统设置 → 通知 → ClassUp 中查看/允许实时更新；或改用自定义悬浮胶囊。';
+    } else {
+      showToast('请在系统设置中允许 ClassUp 的“实时更新”，返回后生效');
+    }
+    await refreshHudStatus();
+  } catch (err) {
+    hudError.value = errorText(err) || '打开系统实时更新设置失败';
+    logDiagnostics('hud', 'error', hudError.value, { code: 'hud-live-settings-failed' });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
+async function toggleHudReminder() {
+  if (hudBusy.value) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  try {
+    const next = !hudStatus.value.reminderEnabled;
+    if (next) {
+      try {
+        await markHudPrompted();
+      } catch {
+        // 忽略
+      }
+      try {
+        await prepareNotificationPermission();
+      } catch {
+        // 通知未授权不阻塞悬浮窗授权
+      }
+    }
+    const status = await setReminderEnabled(next);
+    hudStatus.value = status;
+    if (next && !status.overlayAllowed) {
+      await requestHudOverlay();
+    } else if (next) {
+      showToast('课前悬浮提醒已开启');
+    } else {
+      showToast('课前悬浮提醒已关闭');
+    }
+  } catch (err) {
+    hudError.value = errorText(err) || '切换悬浮提醒失败';
+    logDiagnostics('hud', 'error', hudError.value, { code: 'hud-reminder-toggle-failed' });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
+// ---------- 新版本摘要通知：原生后台检查 GitHub Release ----------
+
+async function initializeUpdateNotify() {
+  const enabled = settings.value.updateNotifyEnabled ?? true;
+  const interval = settings.value.updateNotifyIntervalHours ?? 12;
+  updateNotifyStatus.value = await configureUpdateNotify({
+    currentVersion: appVersion,
+    enabled,
+    intervalHours: interval,
+  });
+  await maybeShowUpdateFromBackgroundCheck();
+}
+
+async function refreshUpdateNotifyStatus() {
+  const status = await getUpdateNotifyStatus();
+  updateNotifyStatus.value = status;
+  if (status.lastError && status.lastError !== lastLoggedUpdateNotifyError) {
+    lastLoggedUpdateNotifyError = status.lastError;
+    logDiagnostics('update', 'warn', status.lastError, { code: 'update-background-failed' });
+  }
+  await maybeShowUpdateFromBackgroundCheck();
+}
+
+/**
+ * 原生后台检查发现新版本后会发通知；用户点通知回到 App 时，即使 24 小时自动检查窗口
+ * 还没到，也强制走一次前端检查以弹出完整更新说明（已点过「稍后再说」的版本不再弹）。
+ */
+async function maybeShowUpdateFromBackgroundCheck() {
+  const latest = updateNotifyStatus.value.lastResultVersion;
+  if (!latest || !isNewerVersion(latest, appVersion)) return;
+  const cache = loadUpdateCache();
+  if (cache.dismissedVersion === latest) return;
+  if (showUpdate.value || updateChecking.value) return;
+  await runUpdateCheck('auto', { force: true });
+}
+
+async function toggleUpdateNotify() {
+  if (updateNotifyBusy.value) return;
+  updateNotifyBusy.value = true;
+  updateNotifyError.value = '';
+  try {
+    const next = !(settings.value.updateNotifyEnabled ?? true);
+    if (!persistSettings({ updateNotifyEnabled: next }, '保存新版本通知设置失败')) return;
+    if (next) {
+      try {
+        await prepareNotificationPermission();
+      } catch {
+        // 通知权限未开启时保留开关，界面提示去开启；原生的后台检查仍会继续
+      }
+    }
+    updateNotifyStatus.value = await setUpdateNotifyEnabled(next);
+  } catch (err) {
+    updateNotifyError.value = errorText(err) || '切换新版本通知失败';
+  } finally {
+    updateNotifyBusy.value = false;
+  }
+}
+
+async function changeUpdateNotifyInterval(event: Event) {
+  const value = Number((event.target as HTMLSelectElement).value);
+  if (value !== 6 && value !== 12 && value !== 24) return;
+  if (
+    !persistSettings({ updateNotifyIntervalHours: value }, '保存检查周期失败')
+  ) {
+    return;
+  }
+  updateNotifyBusy.value = true;
+  updateNotifyError.value = '';
+  try {
+    updateNotifyStatus.value = await configureUpdateNotify({
+      currentVersion: appVersion,
+      enabled: settings.value.updateNotifyEnabled ?? true,
+      intervalHours: value,
+    });
+  } catch (err) {
+    updateNotifyError.value = errorText(err) || '保存检查周期失败';
+  } finally {
+    updateNotifyBusy.value = false;
+  }
+}
+
+async function openUpdateNotifySettings() {
+  try {
+    await openNotificationSettings();
+    await refreshUpdateNotifyStatus();
+  } catch {
+    // 打不开系统设置时保持当前提示，用户可手动到系统设置中开启
+  }
+}
+
+function onDockMenuKeydown(event: KeyboardEvent) {
+  if (!dockMenuOpen.value) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeDockMenu(true);
+    return;
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const buttons = Array.from(
+    dockMenuEl.value?.querySelectorAll<HTMLButtonElement>('button') ?? [],
+  );
+  if (!buttons.length) return;
+  const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const delta = event.key === 'ArrowDown' ? 1 : -1;
+  const next = (index + delta + buttons.length) % buttons.length;
+  event.preventDefault();
+  buttons[next].focus();
+}
 const shareMode = ref<'share' | 'import'>('share');
 const shareTextValue = ref('');
 const shareError = ref('');
@@ -1700,10 +2232,58 @@ async function removeReminder(reminder: Reminder) {
 
 // ---------- 检查更新 ----------
 
-async function runUpdateCheck(source: 'manual' | 'auto') {
+async function runUpdateCheck(
+  source: 'manual' | 'auto',
+  options: { force?: boolean } = {},
+) {
   if (updateChecking.value) return;
   const cache = loadUpdateCache();
-  if (source === 'auto' && !shouldAutoCheck(cache)) return;
+  const now = Date.now();
+  const nativeStatus = updateNotifyStatus.value;
+  // GitHub 未认证 API 按 IP 限流（约 60 次/小时）。三重限流：
+  // 1) 被 403/429 后按 Retry-After / X-RateLimit-Reset 退避（JS 缓存与原生状态取较晚者）；
+  // 2) 手动检查 5 分钟内不重复请求（JS 与原生后台检查共享最近检查时间）；
+  // 3) 自动检查 24 小时一次，且原生后台 24 小时内检查过时不再重复请求。
+  const backoffUntil = Math.max(
+    cache.rateLimitedUntil ?? 0,
+    nativeStatus.rateLimitedUntil ?? 0,
+  );
+  if (backoffUntil > now) {
+    if (source === 'manual') {
+      const minutes = Math.max(1, Math.ceil((backoffUntil - now) / 60_000));
+      updateStatusFailed.value = true;
+      updateStatusText.value = `GitHub 请求已限流，请约 ${minutes} 分钟后再试`;
+    }
+    return;
+  }
+  const lastAnyCheckAt = Math.max(
+    cache.lastCheckedAt ?? 0,
+    nativeStatus.lastCheckAt ?? 0,
+  );
+  if (
+    source === 'manual' &&
+    lastAnyCheckAt > 0 &&
+    now - lastAnyCheckAt < MANUAL_CHECK_COOLDOWN_MS
+  ) {
+    const seconds = Math.max(
+      1,
+      Math.ceil((MANUAL_CHECK_COOLDOWN_MS - (now - lastAnyCheckAt)) / 1000),
+    );
+    updateStatusFailed.value = false;
+    updateStatusText.value = `检查过于频繁，请 ${seconds} 秒后再试`;
+    return;
+  }
+  if (source === 'auto' && !options.force) {
+    if (!shouldAutoCheck(cache)) return;
+    // 原生后台已检查过（24h 内）就不再重复访问 GitHub；若原生发现新版本，
+    // maybeShowUpdateFromBackgroundCheck 会以 force 方式拉取完整说明。
+    if (
+      nativeStatus.lastCheckAt > 0 &&
+      now - nativeStatus.lastCheckAt < AUTO_CHECK_INTERVAL_MS
+    ) {
+      return;
+    }
+  }
 
   updateChecking.value = true;
   if (source === 'manual') {
@@ -1713,7 +2293,11 @@ async function runUpdateCheck(source: 'manual' | 'auto') {
 
   try {
     const result = await checkForUpdate(appVersion);
-    saveUpdateCache({ ...cache, lastCheckedAt: Date.now() });
+    saveUpdateCache({
+      ...cache,
+      lastCheckedAt: Date.now(),
+      rateLimitedUntil: undefined,
+    });
     if (result.hasUpdate) {
       updateRelease.value = result.release;
       updateOpenError.value = '';
@@ -1733,11 +2317,25 @@ async function runUpdateCheck(source: 'manual' | 'auto') {
     }
   } catch (err) {
     // 自动检查失败保持静默；手动检查展示原因，24 小时内不再自动重试
-    saveUpdateCache({ ...cache, lastCheckedAt: Date.now() });
+    const rateLimited = err instanceof UpdateRateLimitError;
+    saveUpdateCache({
+      ...cache,
+      lastCheckedAt: Date.now(),
+      ...(rateLimited ? { rateLimitedUntil: err.retryAt } : {}),
+    });
+    logDiagnostics('update', 'warn', errorText(err) || '检查更新失败', {
+      code: rateLimited ? 'update-rate-limited' : 'update-check-failed',
+      extra: { source, rateLimited },
+    });
     if (source === 'manual') {
       updateStatusFailed.value = true;
-      updateStatusText.value =
-        errorText(err) || '检查更新失败，请稍后重试';
+      if (rateLimited) {
+        const minutes = Math.max(1, Math.ceil((err.retryAt - Date.now()) / 60_000));
+        updateStatusText.value = `GitHub 请求过于频繁，请约 ${minutes} 分钟后再试`;
+      } else {
+        updateStatusText.value =
+          errorText(err) || '检查更新失败，请稍后重试';
+      }
     }
   } finally {
     updateChecking.value = false;
@@ -1745,11 +2343,19 @@ async function runUpdateCheck(source: 'manual' | 'auto') {
 }
 
 function checkUpdatesManually() {
-  void runUpdateCheck('manual');
+  // 先读取原生后台检查状态：若后台刚检查过/被限流，手动点击也应遵守同一冷却与退避
+  void (async () => {
+    await refreshUpdateNotifyStatus();
+    await runUpdateCheck('manual');
+  })();
 }
 
 function autoCheckForUpdates() {
-  void runUpdateCheck('auto');
+  // 先刷新原生后台检查状态，避免 App 回前台时与刚完成的后台检查重复请求 GitHub
+  void (async () => {
+    await refreshUpdateNotifyStatus();
+    await runUpdateCheck('auto');
+  })();
 }
 
 function closeUpdateModal() {
@@ -2070,6 +2676,17 @@ async function syncScheduleWidget() {
       now: now.value,
     });
     await pushScheduleWidget(payload, progress);
+    // 灵动岛/悬浮提醒与小组件共用同一份今日课程数据；原生只按当前时间重算显示
+    await syncHudSchedule({
+      date: payload.date,
+      leadMinutes: HUD_LEAD_MINUTES,
+      courses: payload.todayCourses.map((course) => ({
+        name: course.name,
+        room: course.room,
+        startMinutes: course.startMinutes,
+        endMinutes: course.endMinutes,
+      })),
+    });
   } catch {
     // 小组件同步失败不影响 App 主流程；下次刷新会重试
   }
@@ -2119,6 +2736,22 @@ function refreshOnForeground() {
   syncViewWeekToCurrent(now.value);
   autoCheckForUpdates();
   void refreshWidgetPrecisionStatus();
+  void refreshHudStatus();
+}
+
+let guideTimer: number | undefined;
+
+/**
+ * 首次安装/首次升级到当前引导版本时自动展示使用指导；已有开屏页时往后顺延，
+ * 避免两层浮层同时出现。用户点「跳过」也会记录已读，不会每次启动都打扰。
+ */
+function scheduleFirstRunGuide() {
+  if (!shouldAutoShowGuide()) return;
+  const delay = showSplash.value ? 2400 : 900;
+  guideTimer = window.setTimeout(() => {
+    if (showGuide.value) return;
+    showGuide.value = true;
+  }, delay);
 }
 
 function handleVisibilityChange() {
@@ -2141,6 +2774,11 @@ watch(todayNumber, (nextDay, previousDay) => {
   if (selectedDay.value === previousDay) selectedDay.value = nextDay;
 });
 
+// 开屏页关闭后检查是否需要首次询问灵动岛（首次询问必须等开屏页/指导结束）
+watch(showSplash, (visible) => {
+  if (!visible) scheduleHudPromptCheck(500);
+});
+
 onMounted(() => {
   now.value = new Date();
   syncViewWeekToCurrent(now.value);
@@ -2149,19 +2787,31 @@ onMounted(() => {
   autoUpdateTimer = window.setTimeout(() => {
     autoCheckForUpdates();
   }, 1500);
+  guideAutoPending = shouldAutoShowGuide();
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleWindowFocus);
+  document.addEventListener('keydown', onDockMenuKeydown);
   void migrateReminderSchedules(reminders.value);
   void syncScheduleWidget();
+  scheduleFirstRunGuide();
+  void refreshHudStatus();
+  void initializeUpdateNotify().then(() => {
+    // 已看过引导时，首次询问可在更新初始化后直接安排；若引导即将自动弹出，
+    // 则等 Guide 的 close 事件（onGuideClosed）再安排，避免两层浮层叠加。
+    if (!guideAutoPending) scheduleHudPromptCheck(900);
+  });
 });
 
 onBeforeUnmount(() => {
   if (clockTimer) window.clearTimeout(clockTimer);
   if (dayMotionTimer) window.clearTimeout(dayMotionTimer);
   if (autoUpdateTimer) window.clearTimeout(autoUpdateTimer);
+  if (guideTimer) window.clearTimeout(guideTimer);
+  if (hudPromptTimer) window.clearTimeout(hudPromptTimer);
   clearSplashTimer();
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('focus', handleWindowFocus);
+  document.removeEventListener('keydown', onDockMenuKeydown);
 });
 </script>
 
@@ -2267,7 +2917,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="shell">
-      <section class="today-panel" aria-label="今日进度与课程">
+      <section v-if="page !== 'learning'" class="today-panel" aria-label="今日进度与课程">
         <div class="today-meter-head">
           <div class="today-meter-title">
             <strong>今日进度</strong>
@@ -2429,7 +3079,7 @@ onBeforeUnmount(() => {
       </main>
 
       <section
-        v-else
+        v-else-if="page === 'day'"
         class="daily"
         :class="weekMotion ? 'week-slide-' + weekMotion : ''"
         aria-label="每日课程"
@@ -2519,49 +3169,108 @@ onBeforeUnmount(() => {
           <div v-else class="day-empty">{{ DAYS[selectedDay - 1] }}没有课</div>
         </div>
       </section>
+
+      <!-- 学习作为底部第三个页签，与周课表/每日课程同级；嵌入模式去掉弹层外壳 -->
+      <LearningSheet
+        v-if="page === 'learning'"
+        :open="true"
+        embedded
+        @close="switchPage('week', 'prev')"
+        @feedback="openLearningFeedback"
+      />
       </div>
 
       <footer class="foot">
-        <div class="foot-actions">
-          <button type="button" class="pill" @click="openImport">导入课表</button>
-          <button type="button" class="pill" @click="openShare('share')">分享课表</button>
-          <button type="button" class="pill" @click="showLearning = true">学习</button>
-          <button type="button" class="pill" @click="openReminders">时间提醒</button>
-          <button type="button" class="pill" @click="openAppearance">外观</button>
-        </div>
-        <div
-          class="page-tabs"
-          role="tablist"
-          aria-label="视图"
-          @pointerdown="onPagePointerDown"
-        >
-          <span
-            class="tab-indicator"
-            :class="{ right: page === 'day' }"
-            aria-hidden="true"
-          />
-          <button
-            type="button"
-            class="tab"
-            role="tab"
-            :class="{ active: page === 'week' }"
-            :aria-selected="page === 'week'"
-            @click="switchPage('week')"
+        <!--
+          底部停靠栏：左侧是页面页签，右侧是方形「更多功能」按钮（与页签同级、固定右下角）。
+          学习是第三个页签；导入/分享/提醒/外观等收进右侧菜单，避免底栏堆一排 pill 按钮。
+        -->
+        <div class="dock">
+          <div
+            class="page-tabs"
+            role="tablist"
+            aria-label="视图"
+            @pointerdown="onPagePointerDown"
           >
-            周课表
-          </button>
+            <span
+              class="tab-indicator"
+              :class="{ mid: page === 'day', right: page === 'learning' }"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              :class="{ active: page === 'week' }"
+              :aria-selected="page === 'week'"
+              @click="switchPage('week')"
+            >
+              周课表
+            </button>
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              :class="{ active: page === 'day' }"
+              :aria-selected="page === 'day'"
+              @click="switchPage('day')"
+            >
+              每日课程
+            </button>
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              :class="{ active: page === 'learning' }"
+              :aria-selected="page === 'learning'"
+              @click="switchPage('learning')"
+            >
+              学习
+            </button>
+          </div>
+
           <button
+            ref="dockMenuBtnEl"
             type="button"
-            class="tab"
-            role="tab"
-            :class="{ active: page === 'day' }"
-            :aria-selected="page === 'day'"
-            @click="switchPage('day')"
+            class="dock-menu-btn"
+            :class="{ open: dockMenuOpen }"
+            aria-haspopup="menu"
+            :aria-expanded="dockMenuOpen"
+            aria-label="更多功能：导入课表、分享课表、时间提醒、外观"
+            @click.stop="toggleDockMenu"
           >
-            每日课程
+            <span class="dock-menu-glyph" aria-hidden="true">
+              <i /><i /><i />
+            </span>
           </button>
         </div>
       </footer>
+
+      <Transition name="dock-menu-fade">
+        <div v-if="dockMenuOpen" class="dock-menu-scrim" @click="closeDockMenu(true)" />
+      </Transition>
+
+      <Transition name="dock-menu-pop">
+        <nav
+          v-if="dockMenuOpen"
+          ref="dockMenuEl"
+          class="dock-menu-panel"
+          role="menu"
+          aria-label="更多功能"
+        >
+          <p class="dock-menu-title" aria-hidden="true">更多功能</p>
+          <button
+            v-for="item in dockMenuItems"
+            :key="item.id"
+            type="button"
+            class="dock-menu-item"
+            role="menuitem"
+            @click="runDockAction(item.id)"
+          >
+            <span class="dock-menu-item-label">{{ item.label }}</span>
+          </button>
+        </nav>
+      </Transition>
     </div>
 
     <!-- 课程编辑 -->
@@ -3197,6 +3906,164 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-if="isNativePlatform" class="appearance-section">
+          <h3>实时胶囊与悬浮提醒</h3>
+          <div class="setting-row hud-mode-row">
+            <div class="setting-copy">
+              <strong>胶囊样式</strong>
+              <p class="hint">
+                系统胶囊优先走 Android 16+ 实时更新（Live Updates），在支持的系统/厂商上可显示为
+                流体云、超级岛、原子岛等；自定义悬浮胶囊用于旧系统兜底。
+              </p>
+            </div>
+            <div class="hud-mode-switch" role="group" aria-label="胶囊样式">
+              <button
+                type="button"
+                class="hud-mode-btn"
+                :class="{ active: hudStatus.islandMode === 'system' }"
+                :aria-pressed="hudStatus.islandMode === 'system'"
+                :disabled="hudBusy"
+                @click="changeHudMode('system')"
+              >
+                系统胶囊
+              </button>
+              <button
+                type="button"
+                class="hud-mode-btn"
+                :class="{ active: hudStatus.islandMode === 'custom' }"
+                :aria-pressed="hudStatus.islandMode === 'custom'"
+                :disabled="hudBusy"
+                @click="changeHudMode('custom')"
+              >
+                自定义悬浮
+              </button>
+            </div>
+          </div>
+          <p v-if="hudStatus.islandMode === 'system'" class="hint">
+            <template v-if="!hudStatus.liveUpdateSupported">
+              当前系统不支持系统实时胶囊（需要 Android 16+ 或厂商适配）；可改用「自定义悬浮」。
+            </template>
+            <template v-else-if="!hudStatus.promotedAllowed">
+              系统实时胶囊需要允许本应用的「实时更新」；未允许时只会显示普通常驻通知。
+              点下方「系统实时更新设置」开启。
+            </template>
+            <template v-else>
+              系统已允许本应用发布实时更新；是否显示为流体云/超级岛/原子岛等系统胶囊由系统与厂商决定。
+              {{ hudStatus.liveUpdateActive ? '当前处于显示时段。' : '当前不在显示时段。' }}
+            </template>
+          </p>
+          <p v-else class="hint">
+            自定义悬浮胶囊显示在屏幕顶部，可点击展开；需要「显示在其他应用的上层」权限。
+          </p>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <strong>启用实时胶囊</strong>
+              <p class="hint">
+                上课期间和课前 30 分钟展示当前/下一节课与剩余时间；系统胶囊由系统/厂商决定样式，
+                自定义胶囊可点击展开课程详情。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              :class="{ on: hudStatus.islandEnabled }"
+              :aria-checked="hudStatus.islandEnabled"
+              :disabled="hudBusy"
+              aria-label="启用实时胶囊"
+              @click="toggleHudIsland"
+            >
+              <span class="switch-knob" />
+            </button>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <strong>课前悬浮提醒</strong>
+              <p class="hint">
+                课程开始前 30 分钟弹出可拖动的悬浮卡片，可点「知道了」或「打开 App」；
+                自定义时间提醒仍由系统通知触发。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              :class="{ on: hudStatus.reminderEnabled }"
+              :aria-checked="hudStatus.reminderEnabled"
+              :disabled="hudBusy"
+              aria-label="课前悬浮提醒"
+              @click="toggleHudReminder"
+            >
+              <span class="switch-knob" />
+            </button>
+          </div>
+          <p class="hint">
+            状态：{{
+              hudStatus.islandMode === 'system'
+                ? hudStatus.liveUpdateSupported
+                  ? hudStatus.promotedAllowed
+                    ? '系统实时更新已允许'
+                    : '系统实时更新未允许'
+                  : '系统不支持系统胶囊'
+                : hudStatus.overlayAllowed
+                  ? '已授予悬浮窗权限'
+                  : '未授予悬浮窗权限'
+            }}
+            ·
+            <template v-if="hudStatus.islandMode === 'custom'">
+              悬浮胶囊{{ hudStatus.islandVisible ? '显示中' : '当前未显示' }}
+            </template>
+            <template v-else>
+              系统胶囊{{ hudStatus.liveUpdateActive ? '显示时段中' : '当前未显示' }}
+            </template>
+            ·
+            服务{{ hudStatus.serviceRunning ? '运行中' : '未运行' }}
+            <template v-if="hudStatus.nextTriggerAt">
+              · 下次唤醒：{{ hudStatus.nextTriggerLabel }}
+            </template>
+          </p>
+          <p
+            v-if="
+              hudError ||
+              hudStatus.lastError ||
+              (hudStatus.needsOverlayPermission && !hudStatus.overlayAllowed)
+            "
+            class="hint"
+          >
+            {{
+              hudError ||
+              hudStatus.lastError ||
+              '课前悬浮提醒或自定义悬浮胶囊需要授予「显示在其他应用的上层」权限。'
+            }}
+          </p>
+          <div class="buttons">
+            <button
+              v-if="hudStatus.islandMode === 'system' && hudStatus.liveUpdateSupported"
+              type="button"
+              class="btn small"
+              :disabled="hudBusy"
+              @click="openHudLiveUpdateSettings"
+            >
+              系统实时更新设置
+            </button>
+            <button
+              v-if="
+                (hudStatus.islandMode === 'custom' || hudStatus.reminderEnabled) &&
+                !hudStatus.overlayAllowed
+              "
+              type="button"
+              class="btn small"
+              :disabled="hudBusy"
+              @click="requestHudOverlay"
+            >
+              去授权悬浮窗
+            </button>
+            <button type="button" class="btn small" :disabled="hudBusy" @click="openUpdateNotifySettings">
+              通知权限设置
+            </button>
+          </div>
+        </section>
+
+        <section v-if="isNativePlatform" class="appearance-section">
           <h3>桌面小组件</h3>
           <div class="setting-row">
             <div class="setting-copy">
@@ -3275,7 +4142,7 @@ onBeforeUnmount(() => {
         </section>
 
         <section class="appearance-section">
-          <h3>关于</h3>
+          <h3>设置</h3>
           <div class="about-card">
             <div class="about-head">
               <strong>ClassUp</strong>
@@ -3300,6 +4167,20 @@ onBeforeUnmount(() => {
               >
                 {{ updateChecking ? '检查中…' : '检查更新' }}
               </button>
+              <button
+                type="button"
+                class="btn small"
+                @click="playGuideFromAbout"
+              >
+                使用指导
+              </button>
+              <button
+                type="button"
+                class="btn small"
+                @click="openDiagnostics()"
+              >
+                诊断与反馈
+              </button>
               <a
                 v-if="authorEmail"
                 class="btn small"
@@ -3307,6 +4188,72 @@ onBeforeUnmount(() => {
               >
                 联系作者
               </a>
+            </div>
+            <div v-if="isNativePlatform" class="about-notify">
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>新版本摘要通知</strong>
+                  <p class="hint">
+                    后台通过原生闹钟检查 GitHub Release，发现新版本时发一条带更新摘要的系统通知；
+                    不依赖后端，也不会上传任何数据。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="switch"
+                  role="switch"
+                  :class="{ on: updateNotifyStatus.enabled }"
+                  :aria-checked="updateNotifyStatus.enabled"
+                  :disabled="updateNotifyBusy"
+                  aria-label="新版本摘要通知"
+                  @click="toggleUpdateNotify"
+                >
+                  <span class="switch-knob" />
+                </button>
+              </div>
+              <div class="about-notify-row">
+                <label class="about-interval">
+                  <span>检查周期</span>
+                  <select
+                    :value="updateNotifyStatus.intervalHours"
+                    :disabled="updateNotifyBusy || !updateNotifyStatus.enabled"
+                    aria-label="后台检查周期"
+                    @change="changeUpdateNotifyInterval"
+                  >
+                    <option :value="6">每 6 小时</option>
+                    <option :value="12">每 12 小时</option>
+                    <option :value="24">每 24 小时</option>
+                  </select>
+                </label>
+                <span class="hint">
+                  下次检查：{{ updateNotifyStatus.nextCheckLabel }}
+                </span>
+              </div>
+              <p v-if="updateNotifyStatus.lastError" class="hint">
+                上次后台检查：{{ updateNotifyStatus.lastError }}
+              </p>
+              <p
+                v-if="updateNotifyStatus.rateLimitedUntil > Date.now()"
+                class="hint"
+              >
+                GitHub 请求已限流，自动检查已退避到 {{ updateNotifyStatus.nextCheckLabel }}；
+                5 分钟内手动检查也不会重复请求。
+              </p>
+              <p
+                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
+                class="hint"
+              >
+                系统通知未开启，新版本通知可能不会显示。
+              </p>
+              <div
+                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
+                class="buttons"
+              >
+                <button type="button" class="btn small" @click="openUpdateNotifySettings">
+                  去开启通知
+                </button>
+              </div>
+              <p v-if="updateNotifyError" class="error">{{ updateNotifyError }}</p>
             </div>
             <p
               v-if="updateStatusText"
@@ -3515,7 +4462,16 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <LearningSheet v-model:open="showLearning" />
+    <Guide v-model:open="showGuide" @close="onGuideClosed" />
+    <HudPrompt
+      v-model:open="showHudPrompt"
+      :busy="hudPromptBusy"
+      :error="hudPromptError"
+      :system-supported="hudStatus.liveUpdateSupported"
+      @enable="enableHudFromPrompt"
+      @skip="skipHudPrompt"
+    />
+    <DiagnosticsPanel v-model:open="showDiagnostics" :initial-note="diagnosticsNote" />
 
     <div v-if="toast" class="toast" role="status">{{ toast }}</div>
   </div>
@@ -3731,26 +4687,206 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.page-tabs {
-  position: relative;
+/*
+ * 底部停靠栏：页签占满左侧，右侧留出固定宽度的方形菜单按钮。
+ * 安全区加在整条 dock 上，方形按钮保持真正的正方形（不随安全区被拉长）。
+ */
+.dock {
   display: flex;
-  width: 100%;
-  padding: 0 0 env(safe-area-inset-bottom);
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px env(safe-area-inset-bottom) 0;
   border-top: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.92);
-  white-space: nowrap;
   touch-action: pan-y;
   -webkit-user-select: none;
   user-select: none;
 }
 
+.page-tabs {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: stretch;
+  border-top: 0;
+  background: transparent;
+  white-space: nowrap;
+  touch-action: pan-y;
+}
+
+.dock-menu-btn {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  /* 三条杠按钮与三个页签同风格：无边框、无底色，仅保留文字级配色与正方形点击区 */
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1), color 160ms ease;
+}
+
+.dock-menu-btn:active {
+  transform: scale(0.94);
+}
+
+.dock-menu-btn:hover,
+.dock-menu-btn:focus-visible {
+  color: var(--brand);
+  outline: none;
+}
+
+.dock-menu-btn.open {
+  background: transparent;
+  color: var(--brand);
+}
+
+.dock-menu-glyph {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  width: 18px;
+  height: 16px;
+  transition: transform 200ms ease;
+}
+
+.dock-menu-glyph i {
+  display: block;
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.dock-menu-btn.open .dock-menu-glyph {
+  transform: rotate(90deg);
+}
+
+/* 菜单遮罩：点击空白关闭；不覆盖底部停靠栏，方便再次点按钮收起 */
+.dock-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  background: rgba(16, 22, 36, 0.18);
+  animation: dock-scrim-in 140ms ease-out;
+}
+
+.dock-menu-panel {
+  position: fixed;
+  right: 10px;
+  bottom: calc(env(safe-area-inset-bottom) + 68px);
+  z-index: 9;
+  width: min(196px, calc(100vw - 20px));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.24);
+  transform-origin: bottom right;
+  animation: dock-menu-in 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.dock-menu-title {
+  margin: 0 2px 4px;
+  padding: 7px 9px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.dock-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 11px 10px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.dock-menu-item:hover,
+.dock-menu-item:focus-visible {
+  background: var(--brand-soft);
+  outline: none;
+}
+
+.dock-menu-item:active {
+  background: var(--brand-soft);
+  transform: scale(0.98);
+}
+
+@keyframes dock-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dock-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.88) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.dock-menu-fade-enter-active,
+.dock-menu-fade-leave-active {
+  transition: opacity 140ms ease;
+}
+
+.dock-menu-fade-enter-from,
+.dock-menu-fade-leave-to {
+  opacity: 0;
+}
+
+.dock-menu-pop-enter-active,
+.dock-menu-pop-leave-active {
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.dock-menu-pop-enter-from,
+.dock-menu-pop-leave-to {
+  opacity: 0;
+  transform: scale(0.9) translateY(8px);
+}
+
 .tab {
   flex: 1;
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: inherit;
   font-size: 14px;
   line-height: 1;
-  padding: 14px 0;
+  min-height: 52px;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -3770,7 +4906,7 @@ onBeforeUnmount(() => {
   top: 0;
   left: 0;
   z-index: 1;
-  width: 50%;
+  width: 33.3333%;
   height: 3px;
   border-radius: 0 0 3px 3px;
   background: var(--brand);
@@ -3779,8 +4915,12 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.tab-indicator.right {
+.tab-indicator.mid {
   transform: translateX(100%);
+}
+
+.tab-indicator.right {
+  transform: translateX(200%);
 }
 
 .week-pill {
@@ -4241,30 +5381,6 @@ onBeforeUnmount(() => {
   gap: 0;
   padding: 0;
   flex: none;
-}
-
-.foot-actions {
-  display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 12px 6px;
-}
-
-.pill {
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  color: var(--brand);
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
-  padding: 8px 12px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.pill:active {
-  opacity: 0.7;
 }
 
 .overlay {
@@ -4772,6 +5888,49 @@ onBeforeUnmount(() => {
   opacity: 0.75;
 }
 
+.about-notify {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.about-notify .setting-copy .hint {
+  margin: 0;
+}
+
+.about-notify-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.about-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.about-interval select {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.about-notify .hint {
+  margin: 0;
+}
+
 .about-copy {
   opacity: 0.82;
 }
@@ -4849,6 +6008,44 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+}
+
+.hud-mode-row {
+  align-items: flex-start;
+}
+
+.hud-mode-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.hud-mode-btn {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hud-mode-btn.active {
+  background: #fff;
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.hud-mode-btn:disabled {
+  opacity: 0.55;
 }
 
 .setting-copy {
@@ -5290,7 +6487,7 @@ onBeforeUnmount(() => {
   background: var(--brand-soft);
 }
 
-.has-wallpaper .page-tabs {
+.has-wallpaper .dock {
   background: rgba(255, 255, 255, 0.66);
   border-top-color: rgba(255, 255, 255, 0.55);
 }
@@ -5314,9 +6511,9 @@ onBeforeUnmount(() => {
   color: var(--brand);
 }
 
-.has-wallpaper .pill {
-  background: rgba(255, 255, 255, 0.58);
-  border-color: rgba(255, 255, 255, 0.55);
+.has-wallpaper .dock {
+  background: rgba(255, 255, 255, 0.66);
+  border-top-color: rgba(255, 255, 255, 0.55);
 }
 
 .has-wallpaper .editor {
@@ -5401,7 +6598,7 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(20px) saturate(160%);
 }
 
-.liquid-glass .page-tabs {
+.liquid-glass .dock {
   background: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.48),
@@ -5447,12 +6644,10 @@ onBeforeUnmount(() => {
   color: var(--brand);
 }
 
-.liquid-glass .pill {
-  background: rgba(255, 255, 255, 0.4);
-  border-color: rgba(255, 255, 255, 0.6);
-  box-shadow:
-    0 4px 16px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+.liquid-glass .dock {
+  background: rgba(255, 255, 255, 0.42);
+  border-top-color: rgba(255, 255, 255, 0.6);
+  box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.08);
   -webkit-backdrop-filter: blur(14px) saturate(160%);
   backdrop-filter: blur(14px) saturate(160%);
 }

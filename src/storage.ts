@@ -40,6 +40,10 @@ export interface AppSettings {
   splashEnabled?: boolean;
   /** 开屏页样式 */
   splashStyle?: SplashStyle;
+  /** 是否开启新版本摘要通知（Android 后台检查 GitHub Release） */
+  updateNotifyEnabled?: boolean;
+  /** 新版本后台检查周期（小时）：6 / 12 / 24 */
+  updateNotifyIntervalHours?: number;
 }
 
 function isCourse(value: unknown): value is Course {
@@ -135,6 +139,16 @@ export function loadSettings(): AppSettings {
     }
     if (typeof source.splashEnabled === 'boolean') {
       settings.splashEnabled = source.splashEnabled;
+    }
+    if (typeof source.updateNotifyEnabled === 'boolean') {
+      settings.updateNotifyEnabled = source.updateNotifyEnabled;
+    }
+    if (
+      source.updateNotifyIntervalHours === 6 ||
+      source.updateNotifyIntervalHours === 12 ||
+      source.updateNotifyIntervalHours === 24
+    ) {
+      settings.updateNotifyIntervalHours = source.updateNotifyIntervalHours;
     }
     if (isSplashStyle(source.splashStyle)) {
       settings.splashStyle = source.splashStyle;

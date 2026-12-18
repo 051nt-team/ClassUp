@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  胶囊展开卡片里的课程进度条：深色卡片上使用浅色轨道 + 高亮进度。
+  结构与 @drawable/widget_progress 相同（layer-list + clip），但颜色独立，
+  避免为了适配深色背景去修改已经上线的小组件资源。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background">
+        <shape android:shape="rectangle">
+            <corners android:radius="3dp" />
+            <solid android:color="#33FFFFFF" />
+        </shape>
+    </item>
+    <item android:id="@android:id/progress">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="3dp" />
+                <solid android:color="#6FA6FF" />
+            </shape>
+        </clip>
+    </item>
+</layer-list>

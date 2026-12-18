@@ -21,7 +21,9 @@ android/.idea/
 android/app/src/main/assets/public/
 *.iml
 .idea/
-.vscode/
+# VS Code：只共享构建任务，不提交个人设置
+.vscode/*
+!.vscode/tasks.json
 .DS_Store
 
 # 构建产物 / 签名文件不要提交

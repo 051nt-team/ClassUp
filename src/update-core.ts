@@ -5,6 +5,15 @@ export const RELEASES_PAGE_URL = `${REPO_URL}/releases`;
 export const UPDATE_CACHE_KEY = 'classup.update.v1';
 export const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /**
+ * 手动「检查更新」的最小间隔。GitHub 未认证 API 每小时只有 60 次额度（按 IP 共享），
+ * 连续点击/多设备共用校园网出口都可能触发 403；5 分钟最多 12 次，留足余量。
+ */
+export const MANUAL_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
+/** GitHub 返回 403/429 且没有给出 Retry-After / X-RateLimit-Reset 时的默认退避时间。 */
+export const RATE_LIMIT_DEFAULT_BACKOFF_MS = 60 * 60 * 1000;
+/** 限流退避最长 6 小时，避免异常响应头导致长期不检查。 */
+export const RATE_LIMIT_MAX_BACKOFF_MS = 6 * 60 * 60 * 1000;
+/**
  * 备用下载途径（蓝奏云）。
  * 只作为「检测到更新后」的备用下载入口，不参与版本检测：
  * 蓝奏云是网页分享页，没有稳定的公开版本 API，无法可靠地自动比较版本。
@@ -39,6 +48,19 @@ export interface UpdateCheckResult {
 export interface UpdateCache {
   lastCheckedAt?: number;
   dismissedVersion?: string;
+  /** 被 GitHub 限流后的退避截止时间（epoch 毫秒）；此之前不再发起自动/手动请求 */
+  rateLimitedUntil?: number;
+}
+
+/** GitHub 403/429 限流错误：携带建议的退避截止时间，供上层写入缓存/原生状态。 */
+export class UpdateRateLimitError extends Error {
+  readonly retryAt: number;
+
+  constructor(message: string, retryAt: number) {
+    super(message);
+    this.name = 'UpdateRateLimitError';
+    this.retryAt = retryAt;
+  }
 }
 
 /** 从 tag/版本文本中提取数字版本，例如 "v1.2.0" → [1, 2, 0] */
@@ -169,7 +191,10 @@ export async function fetchLatestRelease(
 
   if (response.status === 404) throw new Error('暂未找到已发布的版本');
   if (response.status === 403 || response.status === 429) {
-    throw new Error('GitHub 请求过于频繁，请稍后再试');
+    throw new UpdateRateLimitError(
+      'GitHub 请求过于频繁，请稍后再试',
+      rateLimitRetryAt(response),
+    );
   }
   if (!response.ok) {
     throw new Error(`检查更新失败（HTTP ${response.status}）`);
@@ -182,6 +207,37 @@ export async function fetchLatestRelease(
     throw new Error('版本信息解析失败');
   }
   return releaseFromGitHub(payload);
+}
+
+/**
+ * 根据 GitHub 响应头计算退避截止时间：
+ * - Retry-After（秒）优先；
+ * - 其次 X-RateLimit-Reset（UTC epoch 秒）；
+ * - 都没有则默认 1 小时；
+ * - 结果夹在 [60 秒, 6 小时] 之间，防止时钟/异常头导致永久不检查或立即重试。
+ */
+function rateLimitRetryAt(response: Response): number {
+  const now = Date.now();
+  let retryAt = now + RATE_LIMIT_DEFAULT_BACKOFF_MS;
+  const retryAfterRaw = response.headers.get('retry-after');
+  if (retryAfterRaw) {
+    const seconds = Number(retryAfterRaw.trim());
+    if (Number.isFinite(seconds) && seconds > 0) {
+      retryAt = now + seconds * 1000;
+    }
+  } else {
+    const resetRaw = response.headers.get('x-ratelimit-reset');
+    if (resetRaw) {
+      const epochSeconds = Number(resetRaw.trim());
+      if (Number.isFinite(epochSeconds) && epochSeconds > 0) {
+        retryAt = epochSeconds * 1000;
+      }
+    }
+  }
+  return Math.min(
+    now + RATE_LIMIT_MAX_BACKOFF_MS,
+    Math.max(now + 60_000, retryAt),
+  );
 }
 
 /** 检查是否有比当前版本更新的 Release */
@@ -218,6 +274,13 @@ export function loadUpdateCache(): UpdateCache {
     ) {
       cache.dismissedVersion = source.dismissedVersion;
     }
+    if (
+      typeof source.rateLimitedUntil === 'number' &&
+      Number.isFinite(source.rateLimitedUntil) &&
+      source.rateLimitedUntil > 0
+    ) {
+      cache.rateLimitedUntil = source.rateLimitedUntil;
+    }
     return cache;
   } catch {
     return {};
@@ -234,6 +297,8 @@ export function saveUpdateCache(cache: UpdateCache): void {
 
 /** 启动/回前台时是否应该自动检查（每 24 小时最多一次） */
 export function shouldAutoCheck(cache: UpdateCache, now = Date.now()): boolean {
+  // 被 GitHub 限流期间不做任何自动检查；手动检查也会在 runUpdateCheck 中拦截
+  if (cache.rateLimitedUntil && now < cache.rateLimitedUntil) return false;
   return (
     !cache.lastCheckedAt ||
     now - cache.lastCheckedAt >= AUTO_CHECK_INTERVAL_MS

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「灵动岛」胶囊背景：深色半透明 + 全圆角，贴近系统 Live Updates 胶囊观感。
+  用半透明而不是纯不透明，是为了在浅色/深色桌面上都不显得突兀；
+  注意胶囊窗口必须贴合内容尺寸，否则半透明区域会吃掉下方 App 的触摸（见 OverlayService 注释）。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#E6141822" />
+    <corners android:radius="18dp" />
+</shape>

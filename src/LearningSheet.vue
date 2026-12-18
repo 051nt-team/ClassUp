@@ -24,6 +24,7 @@ import type {
   LearningTaskFilter,
   LearningTaskType,
 } from './learning';
+import { logDiagnostics } from './diagnostics';
 
 /**
  * 学习中心弹层（当前只接学习通，只读）。
@@ -49,6 +50,8 @@ const props = withDefaults(
     open: boolean;
     platform?: LearningPlatformId;
     adapter?: LearningPlatformAdapter;
+    /** 嵌入模式：作为底部「学习」页签的整页内容，不显示弹层遮罩/关闭按钮，不锁 body 滚动 */
+    embedded?: boolean;
   }>(),
   { platform: 'chaoxing' },
 );
@@ -56,6 +59,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void;
   (e: 'close'): void;
+  /** 请求打开「诊断与反馈」；note 为自动带入的上下文说明 */
+  (e: 'feedback', note: string): void;
 }>();
 
 const platformId = computed<LearningPlatformId>(() => props.adapter?.id ?? props.platform);
@@ -350,9 +355,26 @@ async function syncTasks() {
     supported.value = true;
     autoSyncTried = true;
     saveLearningCache(result);
+    // 诊断日志：只记数量与 warnings，不记课程名/任务标题等正文
+    logDiagnostics('learning', result.warnings.length ? 'warn' : 'info', '同步完成', {
+      code: 'sync-ok',
+      extra: {
+        courses: result.courses.length,
+        homeworks: result.tasks.filter((t) => t.type === 'homework').length,
+        exams: result.tasks.filter((t) => t.type === 'exam').length,
+        warnings: result.warnings.length,
+      },
+    });
+    for (const warning of result.warnings.slice(0, 5)) {
+      logDiagnostics('learning', 'warn', warning, { code: 'sync-warning' });
+    }
   } catch (err) {
     const info = parseLearningError(err, '同步失败，请稍后重试');
     error.value = info.message;
+    logDiagnostics('learning', 'error', '同步失败', {
+      code: info.code || 'sync-failed',
+      extra: { authExpired: !!info.authExpired },
+    });
     if (info.code === 'UNSUPPORTED_PLATFORM') {
       supported.value = false;
     }
@@ -379,6 +401,10 @@ async function handleOpenTask(task: LearningTask) {
   } catch (err) {
     const info = parseLearningError(err, '打开任务页面失败，请稍后重试');
     error.value = info.message;
+    logDiagnostics('learning', 'error', '打开任务页失败', {
+      code: info.code || 'open-task-failed',
+      extra: { type: task.type },
+    });
     if (info.authExpired) {
       loggedIn.value = false;
       savedAt.value = null;
@@ -397,6 +423,24 @@ function retryAfterError() {
   void syncTasks();
 }
 
+/**
+ * 「反馈此问题」：把当前同步结果的规模与 warnings 数量作为上下文带给反馈面板，
+ * 具体日志正文由 diagnostics.ts 统一脱敏，这里只传能帮助定位的摘要。
+ */
+function emitFeedback() {
+  const parts = [
+    '学习通同步后部分内容读取不完整',
+    snapshot.value
+      ? `作业 ${snapshot.value.tasks.filter((t) => t.type === 'homework').length} 条`
+      : '未同步',
+    snapshot.value
+      ? `考试 ${snapshot.value.tasks.filter((t) => t.type === 'exam').length} 条`
+      : '',
+    warnings.value.length ? `提示 ${warnings.value.length} 条` : '',
+  ].filter(Boolean);
+  emit('feedback', `${parts.join('，')}。补充说明：`);
+}
+
 // ------------------------------------------------------------------ 打开/关闭
 
 function activate() {
@@ -406,17 +450,17 @@ function activate() {
   warningsExpanded.value = false;
   autoSyncTried = false;
   loadCacheIfNeeded();
-  lockBody();
+  if (!props.embedded) lockBody();
   startTicker();
-  bindKeys();
+  if (!props.embedded) bindKeys();
   void refreshStatus(true);
 }
 
 function deactivate() {
   confirmingLogout.value = false;
-  releaseBody();
+  if (!props.embedded) releaseBody();
   stopTicker();
-  unbindKeys();
+  if (!props.embedded) unbindKeys();
 }
 
 watch(
@@ -434,12 +478,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="learning-overlay" role="presentation" @click.self="requestClose">
+  <Teleport to="body" :disabled="embedded">
+    <div
+      v-if="open"
+      class="learning-overlay"
+      :class="{ embedded }"
+      role="presentation"
+      @click.self="requestClose"
+    >
       <section
         class="learning-sheet"
-        role="dialog"
-        aria-modal="true"
+        :role="embedded ? 'region' : 'dialog'"
+        :aria-modal="embedded ? undefined : 'true'"
         aria-labelledby="learning-sheet-title"
       >
         <header class="sheet-head">
@@ -450,7 +500,15 @@ onBeforeUnmount(() => {
             </div>
             <h2 id="learning-sheet-title" class="sheet-title">学习中心</h2>
           </div>
-          <button type="button" class="icon-btn" aria-label="关闭学习中心" @click="requestClose">×</button>
+          <button
+            v-if="!embedded"
+            type="button"
+            class="icon-btn"
+            aria-label="关闭学习中心"
+            @click="requestClose"
+          >
+            ×
+          </button>
         </header>
 
         <div class="sheet-body">
@@ -563,6 +621,12 @@ onBeforeUnmount(() => {
             <ul class="warn-list">
               <li v-for="(w, i) in visibleWarnings" :key="i">{{ w }}</li>
             </ul>
+            <p class="warn-feedback">
+              <span>读不到考试/作业信息？</span>
+              <button type="button" class="link-btn" @click="emitFeedback">
+                反馈此问题
+              </button>
+            </p>
           </div>
 
           <!-- 任务区 -->
@@ -748,6 +812,32 @@ onBeforeUnmount(() => {
   animation: learning-overlay-in 160ms ease-out;
 }
 
+/* 嵌入模式：作为底部「学习」页签的整页内容，不再使用 fixed 遮罩 */
+.learning-overlay.embedded {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  align-items: stretch;
+  justify-content: stretch;
+  background: transparent;
+  animation: none;
+}
+
+.learning-overlay.embedded .learning-sheet {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding-bottom: 0;
+  animation: none;
+}
+
 .learning-sheet {
   width: 100%;
   max-width: 540px;
@@ -774,6 +864,17 @@ onBeforeUnmount(() => {
     border-radius: 20px;
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
     padding-bottom: 0;
+  }
+
+  .learning-overlay.embedded {
+    align-items: stretch;
+    padding: 0;
+  }
+
+  .learning-overlay.embedded .learning-sheet {
+    height: 100%;
+    border-radius: 0;
+    box-shadow: none;
   }
 }
 
@@ -1160,6 +1261,22 @@ onBeforeUnmount(() => {
   padding-left: 16px;
   font-size: 11px;
   line-height: 1.6;
+}
+
+/* 「反馈此问题」：读不到考试/作业时的自助反馈入口，随提示一起出现 */
+.warn-feedback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #7a5a12;
+  flex-wrap: wrap;
+}
+
+.warn-feedback .link-btn {
+  color: #8a5a00;
+  font-weight: 600;
 }
 
 .warn-list li + li {

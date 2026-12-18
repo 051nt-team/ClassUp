@@ -7,7 +7,7 @@
 
 | 文件 | 职责 | 是否新增 |
 |---|---|---|
-| `MainActivity.java` | BridgeActivity 入口，在 `super.onCreate()` 前注册 6 个自定义插件 | 原有，已补充注释 |
+| `MainActivity.java` | BridgeActivity 入口，在 `super.onCreate()` 前注册 8 个自定义插件 | 原有，1.4 扩展 |
 | `JwxtImportPlugin.java` | 教务 SSO 登录、RSA 加密密码、拉取课表 JSON | 原有 |
 | `ScheduleWidgetPlugin.java` | 前端写入小组件摘要/进度、触发刷新、`requestPinAppWidget` | 原有，已补充注释 |
 | `ScheduleWidgetProvider.java` | AppWidgetProvider，用 RemoteViews 渲染 4×2 小组件；每次刷新按当前时间重算 | 原有，1.3 扩展 |
@@ -19,6 +19,12 @@
 | `ChaoxingPlugin.java` | 学习通只读同步：登录态、课程/作业/考试抓取、打开任务页 | 1.3 新增 |
 | `ChaoxingLoginActivity.java` / `ChaoxingTaskActivity.java` | 内置 WebView 学习通登录页 / 带登录态任务原页 | 1.3 新增 |
 | `ChaoxingSession.java` / `ChaoxingParser.java` | 学习通会话/Cookie 存储、课程/作业/考试 HTML 解析 | 1.3 新增 |
+| `OverlayPlugin.java` | 实时胶囊/悬浮提醒开关、系统胶囊/自定义模式、授权跳转、课表同步、状态查询 | 1.4 新增 |
+| `OverlayService.java` | 前台服务：系统实时胶囊通知（Live Updates 尝试）与自定义悬浮胶囊/课前提醒卡片 | 1.4 新增 |
+| `OverlayScheduler.java` | 时间模型、AlarmManager 排程、模式/权限判定、系统广播接收器（嵌套 `SystemReceiver`） | 1.4 新增 |
+| `UpdateNotifyPlugin.java` | 新版本后台检查的配置/状态/立即检查/通知设置桥 | 1.4 新增 |
+| `UpdateNotifyScheduler.java` | GitHub Release 检查、摘要提取、系统通知、AlarmManager 排程、状态存储 | 1.4 新增 |
+| `UpdateNotifyReceiver.java` | 后台检查广播/开机/改时间/覆盖安装接收器 | 1.4 新增 |
 | `OpenExternalPlugin.java` | 用系统浏览器打开 GitHub Release / APK 下载页 | 1.1.1 新增 |
 
 ## 线程模型
@@ -41,12 +47,15 @@
   通过独立 Activity 的 WebView 完成，主线程只负责启动和接收结果；WebView 的 Cookie 由
   `CookieManager` 管理，不把密码写入磁盘或日志。
 - `ChaoxingParser` 为纯解析代码，可离线单测；解析器不在主线程执行网络请求。
+- `OverlayPlugin` 只做偏好保存/启动服务/读状态，不直接操作 View；`OverlayService` 的 WindowManager、Handler tick、卡片超时都在主线程，静态运行标志用 `volatile`；`OverlayScheduler` 的纯时间模型可 JVM 单测。系统胶囊模式（`islandMode=system`）不需要悬浮窗权限；自定义悬浮胶囊/课前提醒需要 `SYSTEM_ALERT_WINDOW`，`canRun()` 按模式判定。
+- `UpdateNotifyPlugin.checkNow` 与 `UpdateNotifyReceiver` 都在后台线程执行 GitHub HTTP（Receiver 用 `goAsync()` + 线程，约 10 秒广播窗口内完成），失败只写状态、不崩溃；`UpdateNotifyScheduler` 的解析/摘要/版本比较为纯函数。
 
 ## 权限与安全边界
 
-- Manifest 权限：`INTERNET`、`CAMERA`（扫码）、`RECEIVE_BOOT_COMPLETED`（小组件重排）、
-  `SCHEDULE_EXACT_ALARM`（高精度小组件刷新，默认未授予、可自动降级）；无存储、位置、安装包、
-  无障碍、通知监听等权限。相机权限仅由 zxing 扫码页请求。
+- Manifest 权限：`INTERNET`、`CAMERA`（扫码）、`RECEIVE_BOOT_COMPLETED`（小组件/HUD/更新检查重排）、
+  `SCHEDULE_EXACT_ALARM`（高精度小组件刷新，默认未授予、可自动降级）、`POST_NOTIFICATIONS`（通知）、
+`SYSTEM_ALERT_WINDOW`（仅自定义悬浮胶囊/课前悬浮提醒）、`FOREGROUND_SERVICE` /
+`FOREGROUND_SERVICE_SPECIAL_USE`（实时胶囊/悬浮提醒前台服务）；无存储、位置、安装包、无障碍、通知监听等权限。
 - `OpenExternalPlugin` 只打开 http/https；JS 侧白名单仅允许 GitHub 页面和固定蓝奏云备用地址，
   防止 Release 数据被篡改后诱导打开任意 URL。打开系统浏览器不需要 `<queries>`。
 - `ShareTimetablePlugin` 文本分享只发送 `text/plain`；图片分享只分享二维码 PNG 的 cache URI
@@ -58,6 +67,9 @@
   `.chaoxing.com` 会话；Cookie 存 app-private 加密/私有存储，不写日志；只读抓取本人课程、作业、
   考试，不提供刷课、刷题、自动答题、自动提交、考试解锁；请求限制课程数和频率，接口异常给中文
   提示并按课程 warnings 隔离。
+- `OverlayService` 只读取本机 SharedPreferences 的今日课程（由前端写入）与提醒开关，不联网；系统胶囊走独立的 `classup_live` 通知渠道（DEFAULT 重要性、静默），通过 `ProgressStyle`、短关键文案与 `setRequestPromotedOngoing(true)` 请求系统 Live Updates（Android 16+，反射调用，失败退化为普通常驻通知）；自定义悬浮胶囊使用 `TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE`，窗口贴合内容避免遮挡/拦截下方点击；`exported="false"` 的 Receiver 只接收系统受保护广播或显式 PendingIntent；两个开关都关闭或所需权限缺失时立即 `stopSelf` 并取消闹钟。
+- `UpdateNotify*` 只访问 `https://api.github.com/repos/051nt-team/ClassUp/releases/latest`，设置 UA、超时 15s；不发送任何本机数据；通知摘要来自公开 Release 并去除 Markdown；Receiver `exported="false"`；同一版本只通知一次；失败不弹通知；不引入 FCM/后端。
+- 诊断日志（`src/diagnostics.ts`）纯前端 localStorage，写入前与生成报告时双重脱敏（Cookie/密码/token/query/长数字/邮箱），不记录任务正文与课表；只有用户点邮件/Issue/复制时才离开设备。邮件收件人与 GitHub 仓库在代码中固定；`external.ts` 只允许 `http(s)://` 与 `mailto:`，拒绝 `javascript:`/`file:`/`intent:` 等。
 - `JwxtImportPlugin`：账号密码只在单次调用的内存/后台线程中存在，不写入文件、SharedPreferences
   或日志；`capacitor.config.ts` 的 `loggingBehavior: 'none'` 避免 Capacitor 把插件参数打进
   logcat。HTTPS 使用系统默认 TLS 校验。
@@ -106,11 +118,27 @@
 11. **原生扫码/相机**：用 zxing-android-embedded 自带 CaptureActivity 最小化集成；代价是横屏
     Camera1、个别新设备/新系统可能不兼容，必要时需改 CameraX/ML Kit。相机权限被拒或相机故障
     可能表现为取消/错误，前端需保留手动粘贴入口。
+12. **实时胶囊/悬浮提醒**：默认走 Android 16+ Live Updates（`ProgressStyle` + `setRequestPromotedOngoing` + 短关键文案 + `classup_live` DEFAULT 渠道），由系统/厂商决定是否显示为状态栏/锁屏胶囊（流体云、超级岛、原子岛等）；系统胶囊不需要悬浮窗权限，但需要通知权限与用户允许「实时更新」。不支持的机型可切自定义悬浮胶囊（需要 `SYSTEM_ALERT_WINDOW`），兼容旧系统但受 OEM 省电/悬浮限制，锁屏/系统设置界面不显示。厂商专用 SDK/白名单（如 OnePlus 流体云）未接入。`OverlayService` / `OverlayScheduler` 内含纯时间模型与较完整注释，便于审计和单测；未引入 WorkManager。
+13. **新版本摘要通知**：用 AlarmManager + `goAsync()` Receiver + `HttpURLConnection`，换取
+    零新依赖、无后端；代价是 Doze 可能延迟、force-stop 后闹钟被清、广播执行窗口约 10 秒；
+    点通知打开 App 后，JS 读取原生 `lastResultVersion` 并结合本地 24 小时缓存决定是否强制
+    拉取完整更新说明。摘要来自 Release body，正文为空时显示版本号。限流：原生 `runCheck`
+    强制最小 5 分钟间隔；403/429 按 `Retry-After`/`X-RateLimit-Reset` 写 `backoffUntil`
+    （1 分钟–6 小时），排程与 `runCheck` 都遵守退避；`buildStatus` 暴露 `rateLimitedUntil`
+    供前端与 JS 缓存取较晚值。前端手动检查 5 分钟冷却、自动 24 小时且与原生 `lastCheckAt`
+    协调，避免重复请求 GitHub 未认证 60 次/小时额度。
+14. **使用指导/诊断反馈**：首次引导与日志纯前端实现，不新增原生崩溃收集/后台上传；这样
+    隐私边界清晰、无额外服务端；代价是日志只覆盖 JS 可观测事件，原生崩溃堆栈需用户另附。
+    反馈通过邮件客户端（`mailto:`）或 GitHub Issue 预填链接完成，不要求项目提供上传接口。
 
 ## 审计建议
 
 - 先确认 `AndroidManifest.xml` 权限、Provider/Receiver 导出属性与 `<queries>` 是否有变化；
 - 检查 `OpenExternalPlugin`、`ShareTimetablePlugin`、`QrScanPlugin` 的 URL/Intent/FileProvider 边界；
+- 检查 `external.ts` 白名单（http/https/mailto）、诊断脱敏规则与反馈邮件/Issue 固定地址；
+- 检查 `OverlayService` 的前台服务类型/权限、无权限/无开关时是否停止、悬浮窗口是否遮挡点击；
+- 检查 `UpdateNotify` 是否只访问 api.github.com、是否只在版本严格更高且未通知过时发通知；
+- 检查 `UpdateNotify` / `update-core` 的限流与 403/429 退避（最小间隔、backoffUntil、rateLimitedUntil）；
 - 检查 `JwxtImportPlugin` 是否会把账号密码写入日志/磁盘（当前没有）；
 - 检查学习通 Cookie 的存储、日志和退出清理；确认没有写入账号密码、没有非只读的提交请求；
 - 检查小组件闹钟链是否会在无小组件/disable 时取消，高精度权限缺失时是否降级且无崩溃；

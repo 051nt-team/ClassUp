@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  前台服务常驻通知的小图标：一个「胶囊岛」剪影。
+  为什么自己画一个：通知 smallIcon 会被系统强制染成白色单色，用彩色 mipmap 启动图标
+  会变成一块白块；矢量图在 minSdk 26 上可正常作为 smallIcon 使用，且不引入额外资源。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6,8h12a4,4 0 0 1 0,8H6a4,4 0 0 1 0,-8Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M9,12h6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
+</vector>

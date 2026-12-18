@@ -1,0 +1,1407 @@
+package com.classup.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.WindowMetrics;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.TimeZone;
+
+/**
+ * 悬浮提醒卡片 + 「灵动岛」胶囊的唯一宿主（前台服务）。
+ *
+ * <p><b>为什么两者共用一个服务：</b>它们都需要 {@code SYSTEM_ALERT_WINDOW}、都需要「按当前时间
+ * 每分钟刷新」、都需要在课程边界被唤醒。合成一个前台服务只有一份常驻通知、一个 Handler、
+ * 一个 WindowManager 会话，用户只需理解「一个开关」而不是两个后台进程；两个能力仍然可以
+ * 独立开关（{@code islandEnabled} / {@code reminderEnabled}），互不依赖。</p>
+ *
+ * <p><b>窗口类型与手势：</b>使用 {@code TYPE_APPLICATION_OVERLAY}（API 26+ 唯一允许的悬浮窗类型），
+ * {@code PixelFormat.TRANSLUCENT} 支持圆角透明阴影，{@code FLAG_NOT_FOCUSABLE} 保证不抢输入焦点、
+ * 不遮挡输入法。没有加 {@code FLAG_NOT_TOUCHABLE}：卡片需要点「知道了/打开 App」，胶囊需要点击展开。
+ * 因此<b>窗口必须贴合内容尺寸</b>（两个布局都是 wrap_content）：悬浮窗口的触摸区域等于窗口矩形，
+ * 透明但属于窗口的像素会吃掉下方 App 的点击。这也是胶囊展开面板用 GONE（不参与测量）而不是
+ * INVISIBLE 的原因。</p>
+ *
+ * <p><b>为什么胶囊以「读数型」窗口而不是系统 Live Updates：</b>系统 Live Updates / 状态栏芯片
+ * 只对特定类别（通话、导航、配送、计时）开放，普通学习类 App 无法稳定获得；在 Android 16（API 36）
+ * 及以上，本服务会 best-effort 用 {@link Notification.ProgressStyle} 给常驻通知加一条进度，
+ * 但那是「通知栏里的补充」而不是主展示。主展示始终是自定义悬浮胶囊——它跨 OEM、跨系统版本可用。</p>
+ *
+ * <p><b>生命周期（"无常驻空服务"）：</b>
+ * <ul>
+ *   <li>两个开关都关闭、或没有悬浮权限 → 立刻 {@code stopSelf}，并取消闹钟；</li>
+ *   <li>至少一个开关打开且有权 → 保持前台服务；胶囊无内容显示时只隐藏视图、不退出服务，
+ *       因为下一次课程边界需要随时可渲染（服务空闲时不做任何轮询，只有闹钟/Handler 定时点）；</li>
+ *   <li>两个开关都关但有排队中的卡片（JS 显式调用 {@code showHudReminder}）→ 继续存活到卡片播完。</li>
+ * </ul></p>
+ *
+ * <p><b>线程模型：</b>Service 的回调都在主线程；所有 WindowManager 操作、Handler tick、
+ * 动画/超时都只在主线程执行，因此没有额外加锁。插件侧（桥接线程）只通过
+ * {@link #startSafely} / {@link #requestStop} / {@link #showReminder} 发 Intent 或 stopService，
+ * 不直接触碰 View；静态状态标志用 {@code volatile} 保证跨线程可见性。</p>
+ *
+ * <p><b>电量取舍：</b>
+ * <ul>
+ *   <li>不持有 WakeLock、不做网络、不做 IO（payload 每次 refresh 从 SharedPreferences 读一次，几 KB）；</li>
+ *   <li>胶囊可见期间：主线程 Handler 每分钟 tick 一次（对齐整分），用于「剩 N 分钟」文案与通知进度；
+ *       此时屏幕基本是亮的，tick 成本可以忽略；</li>
+ *   <li>胶囊不可见期间：<b>不</b>用 Handler 长延时等待（Doze 下 uptime 不走，会严重漂移），
+ *       完全交给 AlarmManager 的非精确闹钟；</li>
+ *   <li>卡片显示期间：只有一个 12 秒超时 Handler，不需要 tick。</li>
+ * </ul></p>
+ *
+ * <p><b>权限被拒/被撤销：</b>所有系统调用（WindowManager.addView、startForeground、
+ * Settings.canDrawOverlays、getCurrentWindowMetrics）都在 try-catch 内。缺权限时不会崩溃：
+ * 记录 {@link #lastError()}，停掉服务，由前端的 {@code getStatus()} 引导用户去授权。</p>
+ */
+public class OverlayService extends Service {
+
+    /** 刷新请求（插件同步课表 / 系统广播 / 闹钟 / 开关变化后都可以发）。 */
+    static final String ACTION_REFRESH = "com.classup.app.action.HUD_REFRESH";
+    /** JS 显式要求弹一张提醒卡片。 */
+    static final String ACTION_REMINDER = "com.classup.app.action.HUD_REMINDER";
+    /** 请求收尾并退出（两个开关都关掉）。 */
+    static final String ACTION_STOP = "com.classup.app.action.HUD_STOP";
+    /** 闹钟到点唤醒（与 {@link OverlayScheduler#ACTION_ALARM} 保持一致）。 */
+    static final String ACTION_ALARM = OverlayScheduler.ACTION_ALARM;
+
+    static final String EXTRA_TITLE = "title";
+    static final String EXTRA_BODY = "body";
+
+    /** 常驻通知 id（固定值：同一个前台服务只应有一条通知）。 */
+    private static final int NOTIFICATION_ID = 0x48554431; // "HUD1"
+    private static final int NOTIFICATION_ACTION_REQUEST = 0x48554432;
+    private static final int PENDING_OPEN_APP_REQUEST = 0x48554433;
+
+    private static final String CHANNEL_ID = "classup_hud";
+    private static final String CHANNEL_NAME = "悬浮提醒与灵动岛";
+    /**
+     * 系统实时胶囊（Android 16+ Live Updates / 厂商流体云等）使用的通知渠道。
+     * 与低优先级常驻通知分开：系统 Live Updates 通常要求 IMPORTANCE_DEFAULT 及以上，
+     * 且用户可以在系统设置里单独关闭/允许本应用的实时更新。
+     */
+    private static final String LIVE_CHANNEL_ID = "classup_live";
+    private static final String LIVE_CHANNEL_NAME = "课程实时胶囊";
+
+    /** 提醒卡片自动消失时间：约 12 秒（需求要求）。 */
+    private static final long CARD_TIMEOUT_MS = 12_000L;
+    /** 胶囊展开后自动收起的时间：避免用户忘记收起后长期遮住状态栏下方区域。 */
+    private static final long PANEL_TIMEOUT_MS = 10_000L;
+    /** 一条卡片消失到显示下一条之间的间隔，避免同帧移除/添加造成闪烁。 */
+    private static final long CARD_GAP_MS = 260L;
+
+    /** 服务是否在跑（供插件 getStatus 展示；跨线程读，用 volatile）。 */
+    private static volatile boolean sRunning = false;
+    /** 胶囊当前是否真正显示（供 getStatus 展示）。 */
+    private static volatile boolean sIslandVisible = false;
+    /** 系统实时胶囊当前是否处于活跃展示窗口（供 getStatus 展示；与自定义悬浮胶囊区分）。 */
+    private static volatile boolean sLiveActive = false;
+    /** 最近一次失败原因（空串表示无错误）：no_overlay_permission / foreground_start_failed / add_view_failed / disabled。 */
+    private static volatile String sLastError = "";
+
+    private Handler main;
+    private WindowManager windowManager;
+    private int touchSlop;
+    private boolean foregroundStarted;
+    private boolean shuttingDown;
+
+    private View cardView;
+    private WindowManager.LayoutParams cardParams;
+    private final ArrayDeque<Reminder> queue = new ArrayDeque<>();
+
+    private View islandView;
+    private WindowManager.LayoutParams islandParams;
+    private boolean islandExpanded;
+    private Runnable tickRunnable;
+    private Runnable expandCollapseRunnable;
+
+    /** 一条待展示的提醒（标题 + 内容）。卡片同一时间只显示一条，其余排队。 */
+    private static final class Reminder {
+        final String title;
+        final String body;
+
+        Reminder(String title, String body) {
+            this.title = title == null ? "" : title;
+            this.body = body == null ? "" : body;
+        }
+    }
+
+    // ==================================================================
+    // 对外静态入口（插件 / 系统广播 / 闹钟使用）
+    // ==================================================================
+
+    /** 服务是否在运行。 */
+    static boolean isRunning() {
+        return sRunning;
+    }
+
+    static boolean isIslandVisible() {
+        return sIslandVisible;
+    }
+
+    static boolean isLiveActive() {
+        return sLiveActive;
+    }
+
+    static String lastError() {
+        return sLastError == null ? "" : sLastError;
+    }
+
+    /**
+     * 安全地拉起服务（startForegroundService）。
+     *
+     * <p>所有失败都必须吞掉：如果 manifest 里的 {@code FOREGROUND_SERVICE_SPECIAL_USE} 权限或
+     * {@code android:foregroundServiceType} 还没集成，Android 14+ 会直接抛异常；
+     * 插件不能因此 reject，而是记录原因到 {@link #sLastError} 让 {@code getStatus()} 告诉前端。</p>
+     */
+    static void startSafely(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(context, OverlayService.class);
+            intent.setAction(ACTION_REFRESH);
+            context.startForegroundService(intent);
+        } catch (Exception error) {
+            sLastError = "service_start_failed";
+        }
+    }
+
+    /** 请求把服务收尾（两个开关都关闭时调用）。用 stopService，不触发 FGS 启动约束。 */
+    static void requestStop(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            context.stopService(new Intent(context, OverlayService.class));
+        } catch (Exception ignored) {
+            // 停止失败无副作用：服务下次 refresh 时也会自行 stopSelf。
+        }
+    }
+
+    /**
+     * JS 显式弹一条悬浮提醒（自定义时间提醒 / 课程开始前提醒的 JS 侧触发）。
+     *
+     * <p>与原生课前提醒（{@code reminderEnabled} 控制）不同，这是<b>显式调用</b>：
+     * 只要用户已授予悬浮权限就会展示，不受开关限制——否则 API 会「静默不生效」，
+     * 排查成本很高。JS 侧应当只在用户开启悬浮提醒后才调用它。</p>
+     */
+    static void showReminder(Context context, String title, String body) {
+        if (context == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(context, OverlayService.class);
+            intent.setAction(ACTION_REMINDER);
+            intent.putExtra(EXTRA_TITLE, title);
+            intent.putExtra(EXTRA_BODY, body);
+            context.startForegroundService(intent);
+        } catch (Exception error) {
+            sLastError = "service_start_failed";
+        }
+    }
+
+    // ==================================================================
+    // Service 生命周期
+    // ==================================================================
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        main = new Handler(Looper.getMainLooper());
+        try {
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        } catch (Exception ignored) {
+            windowManager = null;
+        }
+        try {
+            touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        } catch (Exception ignored) {
+            touchSlop = 8;
+        }
+        sRunning = true;
+        sLastError = "";
+        createNotificationChannel();
+        // 必须尽快进入前台：Android 8+ 对 startForegroundService 有 5 秒限制。
+        if (!ensureForeground()) {
+            // 前台通知起不来（缺权限/缺 type）：直接收尾，绝不留下一个「看似在跑」的服务。
+            shutdown(true);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (shuttingDown) {
+            return START_NOT_STICKY;
+        }
+        // 每次 startForegroundService 都必须重新确认前台状态（系统要求 5 秒内 startForeground）。
+        ensureForeground();
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            // 通知上的「停止悬浮」是用户显式关闭入口：把两个开关一并关掉，
+            // 否则下一次闹钟又把服务拉起来，用户会觉得「关不掉」。
+            OverlayScheduler.prefs(this)
+                .edit()
+                .putBoolean(OverlayScheduler.KEY_ISLAND_ENABLED, false)
+                .putBoolean(OverlayScheduler.KEY_REMINDER_ENABLED, false)
+                .apply();
+            shutdown(true);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_REMINDER.equals(action) && intent != null) {
+            enqueueReminder(
+                intent.getStringExtra(EXTRA_TITLE),
+                intent.getStringExtra(EXTRA_BODY)
+            );
+        }
+        // REFRESH / ALARM / 其它（含进程被杀后系统重建时的 null intent）统一走一次完整刷新。
+        refresh();
+        // START_STICKY：进程被系统回收后希望服务能重建；重建时 intent 为 null，走 refresh 自愈。
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        shuttingDown = true;
+        removeCardView();
+        hideIsland();
+        queue.clear();
+        removeTick();
+        removePanelCollapse();
+        sRunning = false;
+        sIslandVisible = false;
+        sLiveActive = false;
+        try {
+            stopForeground(true);
+        } catch (Exception ignored) {
+            // 某些 ROM 在服务已被系统回收时会抛异常，忽略即可。
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        // 纯 startService 场景，不需要绑定。
+        return null;
+    }
+
+    // ==================================================================
+    // 主刷新流程
+    // ==================================================================
+
+    /**
+     * 重新计算并渲染全部内容（幂等，可在任意时刻重复调用）。
+     *
+     * <p>顺序很重要：先检查「该不该活着」，再算显示模型，最后才动窗口。
+     * 任何一步失败都不会让服务处于「半渲染」状态。</p>
+     */
+    private void refresh() {
+        if (shuttingDown) {
+            return;
+        }
+        boolean overlayAllowed = OverlayScheduler.canDrawOverlays(this);
+        boolean enabled = OverlayScheduler.anyEnabled(this);
+        boolean hasPendingCard = cardView != null || !queue.isEmpty();
+        boolean needsOverlay = OverlayScheduler.needsOverlayPermission(this);
+
+        if (needsOverlay && !overlayAllowed) {
+            // 只有课前悬浮提醒/自定义悬浮胶囊需要悬浮窗权限；系统实时胶囊模式不需要。
+            sLastError = "no_overlay_permission";
+            shutdown(true);
+            return;
+        }
+        if (!enabled && !hasPendingCard) {
+            shutdown(true);
+            return;
+        }
+        if (needsOverlay && windowManager == null) {
+            sLastError = "add_view_failed";
+            shutdown(false);
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        OverlayScheduler.Timeline.Snapshot snapshot = OverlayScheduler.Timeline.resolve(
+            OverlayScheduler.payload(this),
+            now,
+            TimeZone.getDefault(),
+            OverlayScheduler.leadMinutes(this)
+        );
+
+        if (enabled && OverlayScheduler.isReminderEnabled(this)) {
+            maybeEnqueueCourseReminder(snapshot);
+        }
+
+        // 系统实时胶囊（Android 16+ Live Updates / 厂商流体云通道）与自定义悬浮胶囊互斥：
+        // system 模式只维护推广型常驻通知，不绘制任何悬浮窗，也不需要悬浮窗权限。
+        boolean systemMode =
+            enabled &&
+            OverlayScheduler.isIslandEnabled(this) &&
+            OverlayScheduler.MODE_SYSTEM.equals(OverlayScheduler.islandMode(this));
+        boolean customIsland =
+            enabled &&
+            OverlayScheduler.isIslandEnabled(this) &&
+            OverlayScheduler.MODE_CUSTOM.equals(OverlayScheduler.islandMode(this)) &&
+            overlayAllowed;
+        boolean showIsland =
+            customIsland &&
+            snapshot != null &&
+            snapshot.islandVisible;
+        if (showIsland) {
+            renderIsland(snapshot);
+        } else {
+            hideIsland();
+        }
+        if (overlayAllowed) {
+            showNextCardIfIdle();
+        }
+        boolean liveActive = systemMode && snapshot != null && snapshot.islandVisible;
+        sLiveActive = liveActive;
+
+        updateNotification(snapshot, showIsland, liveActive, systemMode);
+        planNextTick(showIsland || liveActive, snapshot);
+        // 每次渲染后都重排下一次闹钟：闹钟链永远不会断（进程被杀也能靠它自愈）。
+        OverlayScheduler.scheduleNext(this);
+    }
+
+    /**
+     * 分钟 tick 规划：
+     * - 胶囊可见 → 用 Handler 对齐到 {@code snapshot.nextChangeAt}（最多约 1 分钟，屏幕亮着，几乎零成本）；
+     * - 胶囊不可见 → <b>不</b>用 Handler 长延时（Doze 下 uptime 不走会严重漂移），交给 AlarmManager。
+     */
+    private void planNextTick(boolean showIsland, OverlayScheduler.Timeline.Snapshot snapshot) {
+        removeTick();
+        if (!showIsland || snapshot == null || snapshot.nextChangeAt <= 0L) {
+            return;
+        }
+        long delay = snapshot.nextChangeAt - System.currentTimeMillis();
+        if (delay < 200L) {
+            delay = 200L;
+        }
+        tickRunnable = new Runnable() {
+            @Override
+            public void run() {
+                refresh();
+            }
+        };
+        try {
+            main.postDelayed(tickRunnable, delay);
+        } catch (Exception ignored) {
+            tickRunnable = null;
+        }
+    }
+
+    private void removeTick() {
+        if (tickRunnable != null && main != null) {
+            try {
+                main.removeCallbacks(tickRunnable);
+            } catch (Exception ignored) {
+                // 忽略：Handler 已被销毁等情况。
+            }
+        }
+        tickRunnable = null;
+    }
+
+    // ==================================================================
+    // 灵动岛
+    // ==================================================================
+
+    private void renderIsland(OverlayScheduler.Timeline.Snapshot snapshot) {
+        if (islandView == null) {
+            if (!inflateIsland()) {
+                return;
+            }
+        }
+        try {
+            TextView title = islandView.findViewById(R.id.hud_island_title);
+            TextView trailing = islandView.findViewById(R.id.hud_island_trailing);
+            TextView panelTitle = islandView.findViewById(R.id.hud_island_panel_title);
+            TextView panelMeta = islandView.findViewById(R.id.hud_island_panel_meta);
+            TextView panelStatus = islandView.findViewById(R.id.hud_island_panel_status);
+            ProgressBar progress = islandView.findViewById(R.id.hud_island_panel_progress);
+
+            title.setText(snapshot.islandTitle);
+            trailing.setText(snapshot.islandTrailing);
+            panelTitle.setText(snapshot.panelTitle);
+            panelMeta.setText(snapshot.panelMeta);
+            panelStatus.setText(snapshot.panelStatus);
+            progress.setProgress(snapshot.progress);
+            // 课外（stale / 无课）时不要把胶囊做得像可点击的课程卡，但仍可点开看提示。
+            progress.setVisibility(snapshot.stale ? View.GONE : View.VISIBLE);
+        } catch (Exception error) {
+            // 视图状态异常不应影响 refresh 主流程。
+            sLastError = "island_render_failed";
+        }
+        sIslandVisible = true;
+    }
+
+    private boolean inflateIsland() {
+        try {
+            islandView = LayoutInflater.from(this).inflate(R.layout.overlay_island, null);
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            );
+            params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            // 避开状态栏与挖孔/刘海安全区：胶囊贴着内容区顶部居中，不会压在状态栏图标上。
+            params.y = topInsetPx() + dp(4);
+            applyCutoutMode(params);
+            islandParams = params;
+
+            View pill = islandView.findViewById(R.id.hud_island_pill);
+            pill.setOnClickListener(v -> toggleIslandPanel());
+            islandView
+                .findViewById(R.id.hud_island_panel_open)
+                .setOnClickListener(v -> openApp());
+
+            windowManager.addView(islandView, islandParams);
+            return true;
+        } catch (Exception error) {
+            // addView 失败最常见的原因是权限在检查之后被撤销（BadTokenException/SecurityException）。
+            islandView = null;
+            islandParams = null;
+            sLastError = "add_view_failed";
+            return false;
+        }
+    }
+
+    private void hideIsland() {
+        if (islandView == null) {
+            sIslandVisible = false;
+            return;
+        }
+        removePanelCollapse();
+        islandExpanded = false;
+        try {
+            windowManager.removeViewImmediate(islandView);
+        } catch (Exception ignored) {
+            // 已经被系统移除/从未添加成功：忽略。
+        }
+        islandView = null;
+        islandParams = null;
+        sIslandVisible = false;
+    }
+
+    private void toggleIslandPanel() {
+        if (islandView == null) {
+            return;
+        }
+        View panel = islandView.findViewById(R.id.hud_island_panel);
+        if (panel == null) {
+            return;
+        }
+        islandExpanded = panel.getVisibility() != View.VISIBLE;
+        panel.setVisibility(islandExpanded ? View.VISIBLE : View.GONE);
+        if (islandExpanded) {
+            removePanelCollapse();
+            expandCollapseRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    islandExpanded = false;
+                    if (islandView != null) {
+                        View current = islandView.findViewById(R.id.hud_island_panel);
+                        if (current != null) {
+                            current.setVisibility(View.GONE);
+                        }
+                    }
+                    expandCollapseRunnable = null;
+                }
+            };
+            try {
+                main.postDelayed(expandCollapseRunnable, PANEL_TIMEOUT_MS);
+            } catch (Exception ignored) {
+                expandCollapseRunnable = null;
+            }
+        } else {
+            removePanelCollapse();
+        }
+    }
+
+    private void removePanelCollapse() {
+        if (expandCollapseRunnable != null && main != null) {
+            try {
+                main.removeCallbacks(expandCollapseRunnable);
+            } catch (Exception ignored) {
+                // 忽略。
+            }
+        }
+        expandCollapseRunnable = null;
+    }
+
+    // ==================================================================
+    // 悬浮提醒卡片
+    // ==================================================================
+
+    private void enqueueReminder(String title, String body) {
+        String safeTitle = title == null ? "" : title.trim();
+        String safeBody = body == null ? "" : body.trim();
+        if (safeTitle.isEmpty() && safeBody.isEmpty()) {
+            // 没有任何内容：不弹空卡片。
+            return;
+        }
+        if (safeTitle.isEmpty()) {
+            safeTitle = "ClassUp 提醒";
+        }
+        // 队列上限：极端情况下（JS 连续调用）也不让队列无限增长。
+        if (queue.size() >= 8) {
+            queue.pollFirst();
+        }
+        queue.addLast(new Reminder(safeTitle, safeBody));
+    }
+
+    /** 同一时间只显示一条：空闲且有排队时才取一条展示。 */
+    private void showNextCardIfIdle() {
+        if (cardView != null || queue.isEmpty() || shuttingDown) {
+            return;
+        }
+        if (windowManager == null) {
+            return;
+        }
+        Reminder reminder = queue.pollFirst();
+        if (reminder == null) {
+            return;
+        }
+        showCard(reminder);
+    }
+
+    private void showCard(Reminder reminder) {
+        try {
+            cardView = LayoutInflater.from(this).inflate(R.layout.overlay_card, null);
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            );
+            // 用 TOP|START + 手动居中：拖动时直接改 x/y 最直观，避免 CENTER_HORIZONTAL 的偏移语义。
+            params.gravity = Gravity.TOP | Gravity.START;
+            params.y = topInsetPx() + dp(28);
+            params.x = dp(16);
+            applyCutoutMode(params);
+            cardParams = params;
+
+            TextView title = cardView.findViewById(R.id.hud_card_title);
+            TextView body = cardView.findViewById(R.id.hud_card_body);
+            title.setText(reminder.title);
+            if (reminder.body.isEmpty()) {
+                body.setVisibility(View.GONE);
+            } else {
+                body.setText(reminder.body);
+            }
+            cardView.findViewById(R.id.hud_card_dismiss).setOnClickListener(v -> dismissCard());
+            cardView.findViewById(R.id.hud_card_open).setOnClickListener(v -> {
+                dismissCard();
+                openApp();
+            });
+            // 卡片整体可拖动（子按钮已消费自己的触摸，不会互相抢事件）。
+            cardView.setOnTouchListener(new DragTouchListener(cardView, cardParams));
+
+            windowManager.addView(cardView, cardParams);
+            // 布局完成后再按实际宽度居中，避免先左后跳。
+            cardView.post(() -> {
+                if (cardView == null || cardParams == null) {
+                    return;
+                }
+                int width = cardView.getWidth();
+                if (width > 0) {
+                    cardParams.x = Math.max(dp(8), (screenWidthPx() - width) / 2);
+                    safeUpdateLayout(cardView, cardParams);
+                }
+            });
+            armCardTimeout();
+        } catch (Exception error) {
+            cardView = null;
+            cardParams = null;
+            sLastError = "add_view_failed";
+            removeCardTimeout();
+        }
+    }
+
+    private void armCardTimeout() {
+        removeCardTimeout();
+        try {
+            main.postDelayed(cardTimeoutRunnable, CARD_TIMEOUT_MS);
+        } catch (Exception ignored) {
+            // 忽略：极端情况下 Handler 不可用，卡片会一直显示到用户点「知道了」。
+        }
+    }
+
+    private final Runnable cardTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            dismissCard();
+        }
+    };
+
+    private void removeCardTimeout() {
+        if (main == null) {
+            return;
+        }
+        try {
+            main.removeCallbacks(cardTimeoutRunnable);
+        } catch (Exception ignored) {
+            // 忽略。
+        }
+    }
+
+    /** 用户点「知道了」/ 超时：收起当前卡片，稍后显示队列里的下一条。 */
+    private void dismissCard() {
+        removeCardTimeout();
+        removeCardView();
+        if (main == null) {
+            return;
+        }
+        try {
+            main.postDelayed(cardGapRunnable, CARD_GAP_MS);
+        } catch (Exception ignored) {
+            // 忽略。
+        }
+    }
+
+    private final Runnable cardGapRunnable = new Runnable() {
+        @Override
+        public void run() {
+            // 与 refresh() 走同一条路径：既显示下一条卡片，也重新判断服务是否该退出。
+            refresh();
+        }
+    };
+
+    private void removeCardView() {
+        if (cardView == null) {
+            return;
+        }
+        try {
+            windowManager.removeViewImmediate(cardView);
+        } catch (Exception ignored) {
+            // 已经被系统移除：忽略。
+        }
+        cardView = null;
+        cardParams = null;
+    }
+
+    /**
+     * 卡片拖动：按住卡片空白处水平/垂直移动，松手后停留在新位置。
+     * 用 {@code getRawX/getRawY}（屏幕坐标）而不是相对坐标，避免窗口自身移动导致抖动。
+     */
+    private final class DragTouchListener implements View.OnTouchListener {
+        private final View target;
+        private final WindowManager.LayoutParams params;
+
+        private float downRawX;
+        private float downRawY;
+        private int startX;
+        private int startY;
+        private boolean dragging;
+
+        DragTouchListener(View target, WindowManager.LayoutParams params) {
+            this.target = target;
+            this.params = params;
+        }
+
+        @Override
+        public boolean onTouch(View view, MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startX = params.x;
+                    startY = params.y;
+                    dragging = false;
+                    // 消费 DOWN，才能持续收到 MOVE/UP；子按钮已先一步消费自己的点击。
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - downRawX;
+                    float dy = event.getRawY() - downRawY;
+                    if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        int width = target.getWidth();
+                        int height = target.getHeight();
+                        params.x = clampX(startX + (int) dx, width);
+                        params.y = clampY(startY + (int) dy, height);
+                        safeUpdateLayout(target, params);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    // 没有移动就当作一次普通点击：卡片本身不响应点击（按钮才响应），保持安静。
+                    dragging = false;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    private int clampX(int x, int width) {
+        int max = Math.max(0, screenWidthPx() - Math.max(width, 0));
+        if (x < 0) {
+            return 0;
+        }
+        return Math.min(x, max);
+    }
+
+    private int clampY(int y, int height) {
+        int min = topInsetPx();
+        int max = Math.max(min, screenHeightPx() - Math.max(height, 0) - dp(8));
+        if (y < min) {
+            return min;
+        }
+        return Math.min(y, max);
+    }
+
+    private void safeUpdateLayout(View view, WindowManager.LayoutParams params) {
+        if (windowManager == null || view == null) {
+            return;
+        }
+        try {
+            windowManager.updateViewLayout(view, params);
+        } catch (Exception ignored) {
+            // 窗口已被移除（例如用户撤销权限）时会抛异常；忽略，下一次 refresh 会重建或退出。
+        }
+    }
+
+    // ==================================================================
+    // 前台通知
+    // ==================================================================
+
+    private void createNotificationChannel() {
+        try {
+            NotificationManager manager =
+                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("灵动岛与悬浮提醒运行期间的常驻通知");
+            // 低频展示：不响铃、不震动、不出现在锁屏显著位置、不要角标。
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+            manager.createNotificationChannel(channel);
+
+            // 系统 Live Updates 渠道：默认重要性（部分系统要求 DEFAULT 及以上才能被推广），
+            // 关闭声音/震动，保持静默更新；用户可在系统通知设置里单独管理。
+            NotificationChannel live = new NotificationChannel(
+                LIVE_CHANNEL_ID,
+                LIVE_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_DEFAULT
+            );
+            live.setDescription("上课时在系统状态栏/锁屏显示的课程实时胶囊（Android 16+ / 厂商实时提醒）");
+            live.setSound(null, null);
+            live.enableVibration(false);
+            live.setShowBadge(false);
+            live.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            manager.createNotificationChannel(live);
+        } catch (Exception ignored) {
+            // 渠道创建失败时 startForeground 会失败，由 ensureForeground 统一处理。
+        }
+    }
+
+    /**
+     * 建立/维持前台状态。返回 false 表示前台服务无法启动（缺权限、缺 type、
+     * OEM 限制、通知渠道被禁用等），调用方应当立刻收尾而不是留下空服务。
+     */
+    private boolean ensureForeground() {
+        if (foregroundStarted) {
+            return true;
+        }
+        try {
+            boolean systemMode =
+                OverlayScheduler.isIslandEnabled(this) &&
+                OverlayScheduler.MODE_SYSTEM.equals(OverlayScheduler.islandMode(this));
+            startForeground(NOTIFICATION_ID, buildNotification(null, false, false, systemMode));
+            foregroundStarted = true;
+            return true;
+        } catch (Exception error) {
+            // Android 14+ 缺 FOREGROUND_SERVICE_SPECIAL_USE / foregroundServiceType 时这里是
+            // SecurityException；后台启动受限时是 IllegalStateException。都按「不可用」处理。
+            sLastError = "foreground_start_failed";
+            foregroundStarted = false;
+            return false;
+        }
+    }
+
+    private Notification buildNotification(
+        OverlayScheduler.Timeline.Snapshot snapshot,
+        boolean islandVisible,
+        boolean liveActive,
+        boolean systemMode
+    ) {
+        // 系统实时胶囊使用独立的 DEFAULT 重要性渠道（Live Updates 要求），
+        // 自定义悬浮胶囊/仅悬浮提醒继续使用低优先级渠道，避免打扰。
+        boolean liveChannel = systemMode;
+        Notification.Builder builder = new Notification.Builder(
+            this,
+            liveChannel ? LIVE_CHANNEL_ID : CHANNEL_ID
+        )
+            .setSmallIcon(R.drawable.ic_hud_notification)
+            .setContentTitle(
+                liveChannel
+                    ? liveNotificationTitle(snapshot, liveActive)
+                    : "ClassUp 悬浮提醒"
+            )
+            .setContentText(
+                liveChannel
+                    ? liveNotificationText(snapshot, liveActive)
+                    : notificationText(snapshot, islandVisible)
+            )
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(openAppPendingIntent())
+            .addAction(
+                new Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(
+                        this,
+                        R.drawable.ic_hud_notification
+                    ),
+                    liveChannel ? "停止实时胶囊" : "停止悬浮",
+                    stopPendingIntent()
+                )
+                    .build()
+            );
+        if (liveChannel) {
+            builder
+                .setPriority(Notification.PRIORITY_DEFAULT)
+                .setVisibility(Notification.VISIBILITY_PUBLIC);
+            if (liveActive) {
+                builder.setCategory(Notification.CATEGORY_PROGRESS);
+                applyLiveUpdate(builder, snapshot);
+            }
+        } else {
+            builder
+                .setPriority(Notification.PRIORITY_MIN)
+                .setVisibility(Notification.VISIBILITY_SECRET);
+            applyProgressStyle(builder, snapshot);
+        }
+        Notification notification;
+        try {
+            notification = builder.build();
+        } catch (Exception error) {
+            // 极端情况下（厂商裁剪 builder）退化为最小可用通知。
+            notification = new Notification();
+        }
+        return notification;
+    }
+
+    private String liveNotificationTitle(
+        OverlayScheduler.Timeline.Snapshot snapshot,
+        boolean liveActive
+    ) {
+        if (snapshot == null) {
+            return "ClassUp 课程实时胶囊";
+        }
+        if (snapshot.stale) {
+            return "课程表待更新";
+        }
+        if (liveActive && snapshot.ongoing != null) {
+            return "正在上课：" + snapshot.islandTitle;
+        }
+        if (liveActive && snapshot.next != null) {
+            return "下一节课：" + snapshot.islandTitle;
+        }
+        return "ClassUp 课程表";
+    }
+
+    private String liveNotificationText(
+        OverlayScheduler.Timeline.Snapshot snapshot,
+        boolean liveActive
+    ) {
+        if (snapshot == null) {
+            return "正在等待课表数据";
+        }
+        if (snapshot.stale) {
+            return "打开 App 同步今日课程";
+        }
+        if (liveActive && snapshot.ongoing != null) {
+            String meta = snapshot.panelMeta == null ? "" : snapshot.panelMeta;
+            return "剩 " + snapshot.remainingMinutes + " 分钟" + (meta.isEmpty() ? "" : " · " + meta);
+        }
+        if (liveActive && snapshot.next != null) {
+            String meta = snapshot.panelMeta == null ? "" : snapshot.panelMeta;
+            return snapshot.islandTrailing + (meta.isEmpty() ? "" : " · " + meta);
+        }
+        return "暂无课程，课前 " + snapshot.leadMinutes + " 分钟自动出现";
+    }
+
+    /**
+     * 系统状态栏短文案（Live Updates 的 short critical text）：尽量短，如「剩28分」「15分后」。
+     * 系统对长度有上限，超过时可能被截断；这里主动限制在 7 个字符左右。
+     */
+    private String shortCriticalText(OverlayScheduler.Timeline.Snapshot snapshot) {
+        if (snapshot == null) {
+            return "";
+        }
+        if (snapshot.ongoing != null) {
+            int minutes = Math.max(1, Math.min(99, snapshot.remainingMinutes));
+            return "剩" + minutes + "分";
+        }
+        if (snapshot.minutesToNext > 0) {
+            return Math.min(99, snapshot.minutesToNext) + "分后";
+        }
+        return "下一节";
+    }
+
+    private String notificationText(
+        OverlayScheduler.Timeline.Snapshot snapshot,
+        boolean islandVisible
+    ) {
+        if (snapshot == null) {
+            return "正在等待课表数据";
+        }
+        if (snapshot.stale) {
+            return "课表待更新，打开 App 同步今日课程";
+        }
+        if (!islandVisible) {
+            return "暂无课程显示，课前 " + snapshot.leadMinutes + " 分钟自动出现";
+        }
+        if (snapshot.ongoing != null) {
+            return snapshot.islandTitle + " · 剩 " + snapshot.remainingMinutes + " 分钟";
+        }
+        return "下一节 " + snapshot.islandTitle + " · " + snapshot.islandTrailing;
+    }
+
+    private void updateNotification(
+        OverlayScheduler.Timeline.Snapshot snapshot,
+        boolean islandVisible,
+        boolean liveActive,
+        boolean systemMode
+    ) {
+        if (!foregroundStarted) {
+            return;
+        }
+        try {
+            NotificationManager manager =
+                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            manager.notify(
+                NOTIFICATION_ID,
+                buildNotification(snapshot, islandVisible, liveActive, systemMode)
+            );
+        } catch (Exception ignored) {
+            // 通知更新失败不影响悬浮窗本身。
+        }
+    }
+
+    /**
+     * Android 16（API 36）起 best-effort 使用 {@code Notification.ProgressStyle}：
+     * 上课期间让常驻通知显示一条课程进度，接近系统 Live Updates 的观感。
+     *
+     * <p>为什么用反射而不是直接 new：这个类只在 API 36+ 存在，
+     * 直接引用会让低版本设备在类校验阶段就有风险；反射 + catch Throwable 可以做到
+     * 「任何机型、任何系统版本都绝不因为这条装饰性进度而崩溃」。失败就完全忽略，
+     * 主展示（悬浮胶囊）不受影响，也不引入任何新依赖。</p>
+     */
+    private void applyProgressStyle(
+        Notification.Builder builder,
+        OverlayScheduler.Timeline.Snapshot snapshot
+    ) {
+        if (Build.VERSION.SDK_INT < 36 || snapshot == null || snapshot.ongoing == null) {
+            return;
+        }
+        try {
+            Class<?> styleClass = Class.forName("android.app.Notification$ProgressStyle");
+            Object style = styleClass.getConstructor().newInstance();
+            invokeSetProgress(styleClass, style, snapshot.progress);
+            Notification.Builder.class
+                .getMethod("setStyle", Notification.Style.class)
+                .invoke(builder, style);
+        } catch (Throwable ignored) {
+            // 系统没有该 API / 被厂商裁剪 / 参数不兼容：完全忽略。
+        }
+    }
+
+    /**
+     * Android 16+ 的完整 Live Updates 路径：
+     * {@code ProgressStyle} + 短关键文案 + {@code setRequestPromotedOngoing(true)} +
+     * 独立 DEFAULT 渠道 + PUBLIC 可见性。
+     *
+     * <p>系统是否真的把它显示为状态栏/锁屏胶囊，取决于系统与厂商（例如 Pixel Live Updates、
+     * 部分厂商的「流体云/超级岛/原子岛」可能接入该通道）；App 无法强制系统显示。
+     * 用户也可能在系统通知设置中关闭本应用的「实时更新」，此时仍是一条普通常驻通知。</p>
+     *
+     * <p>为什么仍用反射：这些 API 只在 API 36+ 存在，直接引用会让低版本设备在类校验阶段
+     * 承担不必要风险；反射 + catch Throwable 保证任何机型都不会因装饰性胶囊功能崩溃。</p>
+     */
+    private void applyLiveUpdate(
+        Notification.Builder builder,
+        OverlayScheduler.Timeline.Snapshot snapshot
+    ) {
+        if (Build.VERSION.SDK_INT < 36 || snapshot == null) {
+            return;
+        }
+        try {
+            Class<?> styleClass = Class.forName("android.app.Notification$ProgressStyle");
+            Object style = styleClass.getConstructor().newInstance();
+            invokeSetProgress(styleClass, style, snapshot.progress);
+            try {
+                styleClass
+                    .getMethod("setStyledByProgress", boolean.class)
+                    .invoke(style, true);
+            } catch (Throwable ignored) {
+                // 可选装饰方法，缺失不影响基本进度展示。
+            }
+            Notification.Builder.class
+                .getMethod("setStyle", Notification.Style.class)
+                .invoke(builder, style);
+            // 老 API 的进度值一并设置，兼容部分厂商读取 builder 进度的实现。
+            builder.setProgress(100, snapshot.progress, false);
+            String shortText = shortCriticalText(snapshot);
+            if (!shortText.isEmpty()) {
+                Notification.Builder.class
+                    .getMethod("setShortCriticalText", String.class)
+                    .invoke(builder, shortText);
+            }
+            Notification.Builder.class
+                .getMethod("setRequestPromotedOngoing", boolean.class)
+                .invoke(builder, true);
+        } catch (Throwable ignored) {
+            // 系统没有该 API / 被厂商裁剪 / 参数不兼容：退化为普通常驻通知。
+        }
+    }
+
+    /** ProgressStyle 在 API 36 的公开签名是 setProgress(int)，部分预览/厂商版本是 (max, progress)，两者都兼容。 */
+    private void invokeSetProgress(Class<?> styleClass, Object style, int progress) {
+        try {
+            styleClass.getMethod("setProgress", int.class).invoke(style, progress);
+            return;
+        } catch (Throwable ignored) {
+            // 尝试双参数版本。
+        }
+        try {
+            styleClass
+                .getMethod("setProgress", int.class, int.class)
+                .invoke(style, 100, progress);
+        } catch (Throwable ignored) {
+            // 两者都不可用：忽略进度样式。
+        }
+    }
+
+    private PendingIntent openAppPendingIntent() {
+        Intent intent = mainActivityIntent();
+        try {
+            return PendingIntent.getActivity(
+                this,
+                PENDING_OPEN_APP_REQUEST,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private PendingIntent stopPendingIntent() {
+        try {
+            Intent intent = new Intent(this, OverlayService.class);
+            intent.setAction(ACTION_STOP);
+            return PendingIntent.getService(
+                this,
+                NOTIFICATION_ACTION_REQUEST,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    /**
+     * 打开 App 的显式 Intent：直接指定 {@code com.classup.app.MainActivity}，
+     * 不依赖 launcher Intent 的隐式解析（避免被其它应用/桌面劫持）。
+     * 用类名字符串而不是 {@code MainActivity.class}，是为了让本文件不依赖 Activity 类，
+     * 便于纯 javac 编译检查与单元测试。
+     */
+    private Intent mainActivityIntent() {
+        Intent intent = new Intent(Intent.ACTION_MAIN);
+        intent.setClassName(this, "com.classup.app.MainActivity");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return intent;
+    }
+
+    private void openApp() {
+        try {
+            startActivity(mainActivityIntent());
+        } catch (ActivityNotFoundException missing) {
+            // 极端情况（组件被改名/禁用）：退回系统 launcher Intent。
+            try {
+                Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                }
+            } catch (Exception ignored) {
+                // 无路可走：静默失败，不影响悬浮窗。
+            }
+        } catch (Exception ignored) {
+            // 后台启动 Activity 被系统限制时（Android 10+）：忽略，用户可用通知点开。
+        }
+    }
+
+    // ==================================================================
+    // 收尾
+    // ==================================================================
+
+    /**
+     * 停掉服务并清理所有窗口。
+     *
+     * @param cancelAlarms true = 顺带取消 HUD 闹钟（开关关闭 / 无权限时）；
+     *                     false = 保留闹钟，让下一次课程边界仍能唤醒（例如仅仅重建窗口失败）
+     */
+    private void shutdown(boolean cancelAlarms) {
+        shuttingDown = true;
+        removeTick();
+        removePanelCollapse();
+        removeCardTimeout();
+        queue.clear();
+        removeCardView();
+        hideIsland();
+        if (cancelAlarms) {
+            OverlayScheduler.cancel(this);
+        }
+        sRunning = false;
+        sIslandVisible = false;
+        try {
+            stopForeground(true);
+        } catch (Exception ignored) {
+            // 忽略。
+        }
+        try {
+            stopSelf();
+        } catch (Exception ignored) {
+            // 忽略。
+        }
+    }
+
+    // ==================================================================
+    // 原生课前提醒（reminderEnabled 打开时）
+    // ==================================================================
+
+    /**
+     * 课程开始前 N 分钟自动弹一张悬浮卡片（不需要 JS 参与）。
+     *
+     * <p>去重：用 {@code 日期|开始分钟|课程名} 作为 key 存在 SharedPreferences 里，
+     * 同一天同一节课只提醒一次——闹钟被系统延后、分钟 tick 重复命中同一个窗口、
+     * 用户反复打开 App 都不会造成重复弹窗。</p>
+     */
+    private void maybeEnqueueCourseReminder(OverlayScheduler.Timeline.Snapshot snapshot) {
+        if (snapshot == null || snapshot.next == null || snapshot.stale) {
+            return;
+        }
+        if (snapshot.minutesToNext < 0) {
+            return;
+        }
+        if (snapshot.minutesToNext > snapshot.leadMinutes) {
+            // 还没进入课前窗口，不打扰。
+            return;
+        }
+        String key = OverlayScheduler.Timeline.reminderKey(snapshot);
+        if (key.isEmpty()) {
+            return;
+        }
+        List<String> reminded = remindedKeys();
+        if (reminded.contains(key)) {
+            return;
+        }
+        rememberedKeysAdd(key, reminded);
+        String when = snapshot.minutesToNext <= 0
+            ? "现在开始上课"
+            : "还有 " + snapshot.minutesToNext + " 分钟开始";
+        enqueueReminder(snapshot.panelTitle + " 即将开始", snapshot.panelMeta + " · " + when);
+    }
+
+    private List<String> remindedKeys() {
+        List<String> result = new ArrayList<>();
+        try {
+            String raw = OverlayScheduler.prefs(this)
+                .getString(OverlayScheduler.KEY_REMINDED_KEYS, "");
+            if (raw == null || raw.isEmpty()) {
+                return result;
+            }
+            String today = todayIsoDate();
+            for (String part : raw.split("\n")) {
+                String key = part.trim();
+                if (key.isEmpty()) {
+                    continue;
+                }
+                // 只保留今天的 key：跨日后旧的去重记录失去意义，自动丢弃。
+                if (key.startsWith(today)) {
+                    result.add(key);
+                }
+            }
+        } catch (Exception ignored) {
+            // 读失败按「没提醒过」处理；最坏情况是多弹一次。
+        }
+        return result;
+    }
+
+    private void rememberedKeysAdd(String key, List<String> existing) {
+        try {
+            StringBuilder builder = new StringBuilder();
+            builder.append(key);
+            for (String item : existing) {
+                if (item.equals(key)) {
+                    continue;
+                }
+                builder.append('\n').append(item);
+            }
+            OverlayScheduler.prefs(this)
+                .edit()
+                .putString(OverlayScheduler.KEY_REMINDED_KEYS, builder.toString())
+                .apply();
+        } catch (Exception ignored) {
+            // 写失败最多导致重复提醒一次。
+        }
+    }
+
+    private String todayIsoDate() {
+        try {
+            Calendar cal = Calendar.getInstance(TimeZone.getDefault());
+            return OverlayScheduler.Timeline.formatIsoDate(cal);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    // ==================================================================
+    // 窗口度量工具
+    // ==================================================================
+
+    /** 状态栏/挖孔安全区高度（像素），用于把胶囊与卡片放在内容区顶部而不是压住状态栏。 */
+    private int topInsetPx() {
+        int inset = 0;
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && windowManager != null) {
+                WindowMetrics metrics = windowManager.getCurrentWindowMetrics();
+                WindowInsets insets = metrics.getWindowInsets();
+                inset = insets
+                    .getInsetsIgnoringVisibility(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                    )
+                    .top;
+            }
+        } catch (Exception ignored) {
+            inset = 0;
+        }
+        if (inset <= 0) {
+            // API 26–29 或取不到 insets 时，退回资源里的状态栏高度。
+            try {
+                int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (resId > 0) {
+                    inset = getResources().getDimensionPixelSize(resId);
+                }
+            } catch (Exception ignored) {
+                inset = 0;
+            }
+        }
+        if (inset <= 0) {
+            inset = dp(24);
+        }
+        return inset;
+    }
+
+    private int screenWidthPx() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && windowManager != null) {
+                Rect bounds = windowManager.getCurrentWindowMetrics().getBounds();
+                if (bounds.width() > 0) {
+                    return bounds.width();
+                }
+            }
+        } catch (Exception ignored) {
+            // 落回 DisplayMetrics。
+        }
+        try {
+            return getResources().getDisplayMetrics().widthPixels;
+        } catch (Exception ignored) {
+            return dp(360);
+        }
+    }
+
+    private int screenHeightPx() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && windowManager != null) {
+                Rect bounds = windowManager.getCurrentWindowMetrics().getBounds();
+                if (bounds.height() > 0) {
+                    return bounds.height();
+                }
+            }
+        } catch (Exception ignored) {
+            // 落回 DisplayMetrics。
+        }
+        try {
+            return getResources().getDisplayMetrics().heightPixels;
+        } catch (Exception ignored) {
+            return dp(640);
+        }
+    }
+
+    private int dp(int value) {
+        float density = 1f;
+        try {
+            density = getResources().getDisplayMetrics().density;
+        } catch (Exception ignored) {
+            density = 1f;
+        }
+        if (density <= 0f) {
+            density = 1f;
+        }
+        return Math.round(value * density);
+    }
+
+    /**
+     * 避开挖孔/刘海：{@code layoutInDisplayCutoutMode} 是 API 28 加入的字段，
+     * 在 API 26/27 上直接赋值会 NoSuchFieldError，所以按版本判断后再设置。
+     * 取 NEVER 表示窗口不进入挖孔区域——胶囊已经在状态栏下方，没必要挤进缺口。
+     */
+    private void applyCutoutMode(WindowManager.LayoutParams params) {
+        if (params == null || Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        try {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
+        } catch (Throwable ignored) {
+            // 个别 ROM 对悬浮窗的 cutout 模式有限制：忽略，退回默认行为。
+        }
+    }
+}

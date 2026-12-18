@@ -20,6 +20,8 @@ import com.getcapacitor.BridgeActivity;
  *   <li>{@link ShareTimetablePlugin}：调起系统分享面板发送课表分享码。</li>
  *   <li>{@link QrScanPlugin}：相机扫描课表二维码（zxing-android-embedded）。</li>
  *   <li>{@link ChaoxingPlugin}：学习通作业/考试只读同步（内置 WebView 登录）。</li>
+ *   <li>{@link UpdateNotifyPlugin}：后台检查 GitHub 新版本并发送摘要通知。</li>
+ *   <li>{@link OverlayPlugin}：悬浮窗提醒与「灵动岛」胶囊的开关/授权/课表同步。</li>
  *   <li>{@link OpenExternalPlugin}：用系统浏览器打开更新 Release / APK 下载页。</li>
  * </ul>
  * 这些类都带 {@code @CapacitorPlugin}，由 Capacitor 的 consumer ProGuard 规则保留，
@@ -39,6 +41,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShareTimetablePlugin.class);
         registerPlugin(QrScanPlugin.class);
         registerPlugin(ChaoxingPlugin.class);
+        registerPlugin(UpdateNotifyPlugin.class);
+        registerPlugin(OverlayPlugin.class);
         registerPlugin(OpenExternalPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
