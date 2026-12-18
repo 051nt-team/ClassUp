@@ -155,6 +155,7 @@ export function isTaskExpired(task: LearningTask, now: number = Date.now()): boo
   const text = statusText(task);
   if (containsAny(text, EXPIRED_WORDS)) return true;
   if (task.type === 'homework') {
+    if (task.expired) return true;
     if (text.includes('已结束')) return true;
     const due = parseTime(task.dueAt);
     if (due !== null && due <= now) return true;
@@ -283,7 +284,9 @@ export function describeTaskSchedule(task: LearningTask, now: number = Date.now(
     const raw = (task.dueText || '').trim();
     const overdueByTime = due !== null && due <= now;
     // 已完成/已交的作业不再标“已过期”，避免“已完成但截止时间已过”被标红。
-    const overdue = (overdueByTime && !isTaskDone(task)) || task.expired || containsAny(statusText(task), EXPIRED_WORDS);
+    const overdue =
+      !isTaskDone(task) &&
+      (overdueByTime || task.expired || containsAny(statusText(task), EXPIRED_WORDS));
     if (due !== null) {
       const primary = `${task.dueEstimated ? '约 ' : ''}${formatSmart(due, now)} 截止`;
       let secondary = '';

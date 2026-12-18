@@ -1,5 +1,6 @@
 import type { Course } from './types';
 import { isHexColor, normalizeHexColor } from './colors';
+import { PERIODS } from './sample';
 import { normalizeToMonday } from './semester';
 import { MAX_WEEK } from './weeks';
 import {
@@ -51,11 +52,21 @@ function isCourse(value: unknown): value is Course {
   const c = value as Record<string, unknown>;
   return (
     typeof c.id === 'string' &&
+    c.id.length > 0 &&
     typeof c.name === 'string' &&
     typeof c.color === 'string' &&
+    isHexColor(c.color) &&
     typeof c.day === 'number' &&
+    Number.isInteger(c.day) &&
+    c.day >= 1 &&
+    c.day <= 7 &&
     typeof c.start === 'number' &&
+    Number.isInteger(c.start) &&
     typeof c.end === 'number' &&
+    Number.isInteger(c.end) &&
+    c.start >= 1 &&
+    c.end >= c.start &&
+    c.end <= PERIODS.length &&
     (c.weeks === undefined ||
       (Array.isArray(c.weeks) &&
         c.weeks.every(
@@ -83,12 +94,13 @@ export function loadCourses(fallback: Course[]): Course[] {
   }
 }
 
-/** 保存课程到本地（失败时静默处理，不影响本次使用） */
-export function saveCourses(courses: Course[]): void {
+/** 保存课程到本地，返回是否成功（空间不足等失败时由调用方提醒用户） */
+export function saveCourses(courses: Course[]): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(courses));
+    return true;
   } catch {
-    // 存储不可用（如无痕模式、空间不足）时忽略
+    return false;
   }
 }
 

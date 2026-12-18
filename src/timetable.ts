@@ -37,7 +37,7 @@ export interface ImportSummary {
 }
 
 function parseSlot(jcs: string | undefined): { start: number; end: number } | null {
-  const match = /^\s*(\d+)(?:\s*[-~]\s*(\d+))?/.exec(jcs ?? '');
+  const match = /^\s*(\d+)(?:\s*[-~～–—]\s*(\d+))?(?:\s*节)?\s*$/.exec(jcs ?? '');
   if (!match) return null;
   const start = Number(match[1]);
   const end = match[2] ? Number(match[2]) : start;

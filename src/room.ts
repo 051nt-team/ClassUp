@@ -7,9 +7,12 @@ const CAMPUS_PREFIX =
 
 export function extractRoomNumber(room?: string): string {
   if (!room) return '';
-  let value = room.trim().replace(/\s+/g, ' ');
-  value = value.replace(CAMPUS_PREFIX, '');
+  const original = room.trim().replace(/\s+/g, ' ');
+  if (!original) return '';
+  let value = original.replace(CAMPUS_PREFIX, '');
   value = value.replace(/^[\s\-_/·]+/u, '');
-  value = value.replace(/\s*(?:多媒体教室|普通教室|教室|室)$/u, '').trim();
-  return value;
+  value = value.replace(/\s*(?:多媒体教室|普通教室|教室)$/u, '').trim();
+  // 仅当“室”紧跟在数字或空格后时才去后缀，避免把“实验室”“微机室”截断成“实验”“微机”。
+  value = value.replace(/([\d\s])室$/u, '$1').trim();
+  return value || original;
 }

@@ -27,11 +27,12 @@ export function loadReminders(): Reminder[] {
   }
 }
 
-export function saveReminders(reminders: Reminder[]): void {
+export function saveReminders(reminders: Reminder[]): boolean {
   try {
     localStorage.setItem(REMINDERS_KEY, JSON.stringify(reminders));
+    return true;
   } catch {
-    // 本地存储不可用时忽略
+    return false;
   }
 }
 
@@ -65,16 +66,34 @@ export function parseReminderDate(datetime: string): Date | null {
   return date;
 }
 
-/** 计算下一次实际触发时间（用于显示；一次性的已过期提醒返回原时间） */
+/**
+ * 计算下一次实际触发时间（O(1) 计算，避免旧日期循环卡死；重复规则与原生 on 调度完全对齐）。
+ */
 export function nextTriggerDate(reminder: Reminder, now = new Date()): Date {
   const at = parseReminderDate(reminder.datetime) ?? now;
   if (reminder.repeat === 'none') return at;
-  const next = new Date(at.getTime());
-  const stepDays = reminder.repeat === 'weekly' ? 7 : 1;
-  while (next.getTime() <= now.getTime()) {
-    next.setDate(next.getDate() + stepDays);
+
+  const candidate = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    at.getHours(),
+    at.getMinutes(),
+    0,
+    0,
+  );
+  if (reminder.repeat === 'daily') {
+    if (candidate.getTime() <= now.getTime()) {
+      candidate.setDate(candidate.getDate() + 1);
+    }
+    return candidate;
   }
-  return next;
+  const dayDelta = (at.getDay() - now.getDay() + 7) % 7;
+  candidate.setDate(candidate.getDate() + dayDelta);
+  if (candidate.getTime() <= now.getTime()) {
+    candidate.setDate(candidate.getDate() + 7);
+  }
+  return candidate;
 }
 
 /** 把 Date 格式化为 datetime-local 需要的 YYYY-MM-DDTHH:mm */

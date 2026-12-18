@@ -45,33 +45,67 @@ interface DiagnosticsStore {
 }
 
 const SENSITIVE_PATTERNS: { re: RegExp; to: string }[] = [
-  // Cookie / Set-Cookie 头
-  { re: /((?:set-)?cookie\s*[:=]\s*)([^\n\r;]{4,})/gi, to: '$1<已隐藏>' },
-  // 常见凭证键值
+  // Cookie / Set-Cookie 头（脱敏整行值，避免遇分号截断漏出后续 JSESSIONID / vc3 / uf）
+  { re: /((?:set-)?cookie\s*[:=]\s*)([^\n\r]{4,})/gi, to: '$1<已隐藏>' },
+  // 常见凭证键值（同时覆盖 key=value 与 JSON "key":"value" 形式）
   {
-    re: /\b(password|passwd|pwd|token|access_token|refresh_token|session|sessionid|secret|ticket|_d|_uid)=([^&\s,;]{2,})/gi,
-    to: '$1=<已隐藏>',
+    re: /(["']?\b(?:password|passwd|pwd|token|access_token|refresh_token|session|sessionid|jsessionid|secret|ticket|authorization|workenc|examenc|stuenc|vc3|uf|_d|_uid)\b["']?\s*[:=]\s*["']?)([^"&\s,;\}\r\n]{2,})/gi,
+    to: '$1<已隐藏>',
   },
   // Bearer / Basic 认证
   { re: /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, to: '$1 <已隐藏>' },
-  // URL 查询串整体（学习通等接口常带 enc/t/ut 等签名参数）
-  { re: /(\?)[^\s"'<>]{12,}/g, to: '$1<参数已隐藏>' },
-  // 学号/手机号这类长数字串
-  { re: /\b\d{9,}\b/g, to: '<数字已隐藏>' },
+  // 仅对真实 http(s) URL 的查询串整体脱敏，避免误伤用户补充说明里的普通英文问号
+  { re: /(https?:\/\/[^\s"'<>]*\?)[^\s"'<>]+/gi, to: '$1<参数已隐藏>' },
+  // 学号/手机号这类长数字串（覆盖 8 位及以上学号）
+  { re: /\b\d{8,}\b/g, to: '<数字已隐藏>' },
   // 邮箱（作者邮箱除外，但为简单起见统一隐藏后由报告页脚单独给出）
   { re: /[\w.+-]+@[\w-]+\.[\w.-]+/g, to: '<邮箱已隐藏>' },
 ];
 
+/** 替换孤立代理码元，防止后续 encodeURIComponent 抛出 URIError */
+function sanitizeSurrogates(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+/** 按 UTF-16 安全截断，绝不把 emoji 等代理对切半 */
+function safeSlice(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (maxUnits >= text.length) return text;
+  let end = maxUnits;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, Math.max(0, end));
+}
+
 /** 对任意文本做脱敏 + 截断；返回可直接落盘的内容 */
 export function redact(input: unknown, maxLength = MAX_DIAGNOSTIC_MESSAGE_LENGTH): string {
-  let text = typeof input === 'string' ? input : String(input ?? '');
+  let text = sanitizeSurrogates(typeof input === 'string' ? input : String(input ?? ''));
   for (const { re, to } of SENSITIVE_PATTERNS) {
     text = text.replace(re, to);
   }
   // 折叠换行与多余空格，避免日志里出现整段 HTML/JSON
   text = text.replace(/\s+/g, ' ').trim();
   if (text.length > maxLength) {
-    text = `${text.slice(0, maxLength)}…`;
+    text = `${safeSlice(text, maxLength)}…`;
   }
   return text;
 }
@@ -241,35 +275,29 @@ function formatEntryLine(entry: DiagnosticEntry): string {
  * 按原文字符二分，避免中文/emoji 导致 URL 过长；截断时附带说明并保留完整日志提示。
  */
 export function truncateToEncodedLength(text: string, maxEncoded: number): string {
-  if (encodeURIComponent(text).length <= maxEncoded) return text;
+  const safeText = sanitizeSurrogates(text);
+  if (encodeURIComponent(safeText).length <= maxEncoded) return safeText;
   const suffix = '\n…（内容已截断；完整日志已复制到剪贴板，可粘贴补充）';
   const suffixEncoded = encodeURIComponent(suffix).length;
   if (suffixEncoded >= maxEncoded) {
-    // 极端小预算：直接保证返回内容编码后不超限
     let lo = 0;
-    let hi = text.length;
+    let hi = safeText.length;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      if (encodeURIComponent(text.slice(0, mid)).length <= maxEncoded) lo = mid;
+      if (encodeURIComponent(safeSlice(safeText, mid)).length <= maxEncoded) lo = mid;
       else hi = mid - 1;
     }
-    return text.slice(0, lo);
+    return safeSlice(safeText, lo);
   }
   const budget = maxEncoded - suffixEncoded;
   let lo = 0;
-  let hi = text.length;
+  let hi = safeText.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (encodeURIComponent(text.slice(0, mid)).length <= budget) lo = mid;
+    if (encodeURIComponent(safeSlice(safeText, mid)).length <= budget) lo = mid;
     else hi = mid - 1;
   }
-  // 不切断代理对（emoji 等）
-  let end = lo;
-  if (end > 0) {
-    const code = text.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  }
-  return text.slice(0, Math.max(0, end)) + suffix;
+  return safeSlice(safeText, lo) + suffix;
 }
 
 /**
@@ -337,8 +365,8 @@ export function buildFeedbackReport(input: FeedbackReportInput = {}): FeedbackRe
     '---',
     '说明：以上内容由 ClassUp 在本机生成，仅包含诊断信息，不含账号、密码、Cookie、课表或任务内容。',
   );
-  const joined = lines.join('\n');
-  return { text: joined.slice(0, 20000), count: entries.length };
+  const joined = sanitizeSurrogates(lines.join('\n'));
+  return { text: safeSlice(joined, 20000), count: entries.length };
 }
 
 /** 邮件反馈链接：收件人固定为作者邮箱，主题与正文预填报告 */

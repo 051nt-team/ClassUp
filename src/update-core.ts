@@ -301,6 +301,7 @@ export function shouldAutoCheck(cache: UpdateCache, now = Date.now()): boolean {
   if (cache.rateLimitedUntil && now < cache.rateLimitedUntil) return false;
   return (
     !cache.lastCheckedAt ||
+    now < cache.lastCheckedAt ||
     now - cache.lastCheckedAt >= AUTO_CHECK_INTERVAL_MS
   );
 }

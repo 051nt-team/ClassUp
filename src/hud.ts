@@ -174,6 +174,7 @@ export function normalizeHudStatus(
   if (!raw || typeof raw !== 'object') {
     return { ...base, platform };
   }
+  const islandMode: 'system' | 'custom' = raw.islandMode === 'custom' ? 'custom' : 'system';
   const islandEnabled = toBoolean(raw.islandEnabled);
   const reminderEnabled = toBoolean(raw.reminderEnabled);
   const overlayAllowed = toBoolean(raw.overlayAllowed);
@@ -181,14 +182,14 @@ export function normalizeHudStatus(
     platform: raw.platform === 'android' || raw.platform === 'web' ? raw.platform : platform,
     supported: toBoolean(raw.supported),
     overlayAllowed,
-    islandMode: raw.islandMode === 'custom' ? 'custom' : 'system',
+    islandMode,
     islandEnabled,
     reminderEnabled,
     prompted: toBoolean(raw.prompted),
     needsOverlayPermission:
       typeof raw.needsOverlayPermission === 'boolean'
         ? raw.needsOverlayPermission
-        : (islandEnabled || reminderEnabled) && !overlayAllowed,
+        : ((islandEnabled && islandMode === 'custom') || reminderEnabled) && !overlayAllowed,
     leadMinutes: toLeadMinutes(raw.leadMinutes, base.leadMinutes),
     serviceRunning: toBoolean(raw.serviceRunning),
     islandVisible: toBoolean(raw.islandVisible),
