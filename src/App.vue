@@ -10,9 +10,11 @@ import {
   DEFAULT_WALLPAPER_VEIL,
   loadCourses,
   loadSettings,
+  loadSplashImage,
   loadWallpaper,
   saveCourses,
   saveSettings,
+  saveSplashImage,
   saveWallpaper,
 } from './storage';
 import type { AppSettings, WallpaperFit, WallpaperFocus } from './storage';
@@ -37,6 +39,7 @@ import {
   formatWeeks,
   isActiveInWeek,
   parseWeeks,
+  weekStickerLabel,
   weeksOverlap,
 } from './weeks';
 import { mapJwxtTimetable } from './timetable';
@@ -55,6 +58,16 @@ import {
   scheduleReminder,
 } from './notify';
 import { compressImageFile } from './wallpaper';
+import {
+  DEFAULT_SPLASH_ENABLED,
+  DEFAULT_SPLASH_STYLE,
+  MAX_SPLASH_IMAGE_LENGTH,
+  MAX_SPLASH_IMAGE_SIDE,
+  SPLASH_DURATION_MS,
+  SPLASH_STYLES,
+  splashStyleOption,
+} from './splash';
+import type { SplashStyle } from './splash';
 import { extractRoomNumber } from './room';
 import {
   PERIOD_GROUPS,
@@ -69,10 +82,21 @@ import {
   remainingMinutes,
 } from './schedule';
 import type { CourseStatus, PeriodSlot } from './schedule';
-import { pushScheduleWidget, requestPinScheduleWidget } from './widget';
+import {
+  getWidgetRefreshStatus,
+  openExactAlarmSettings,
+  pushScheduleWidget,
+  requestPinScheduleWidget,
+  setWidgetPrecision,
+} from './widget';
+import type { WidgetRefreshStatus } from './widget';
 import { buildShareText, parseShareInput, shareTimetableText } from './share';
 import type { SharedTimetable } from './share';
+import { renderShareQrForTimetable } from './share-qr';
+import { scanQrCode, shareQrImage as shareQrImageNative } from './share-native';
+import LearningSheet from './LearningSheet.vue';
 import {
+  FALLBACK_UPDATE,
   checkForUpdate,
   loadUpdateCache,
   openExternalUrl,
@@ -144,6 +168,19 @@ const themeStyle = computed(() => ({
   '--brand-ring': hexToRgba(accent.value, 0.25),
 }));
 const wallpaper = ref<string | undefined>(loadWallpaper());
+const splashImage = ref<string | undefined>(loadSplashImage());
+const splashEnabled = computed(
+  () => settings.value.splashEnabled ?? DEFAULT_SPLASH_ENABLED,
+);
+const splashStyle = computed<SplashStyle>(
+  () => settings.value.splashStyle ?? DEFAULT_SPLASH_STYLE,
+);
+const splashStyleHint = computed(
+  () => splashStyleOption(splashStyle.value).hint,
+);
+const showSplash = ref(splashEnabled.value);
+const splashPreview = ref(false);
+let splashTimer: number | undefined;
 const wallpaperFit = computed<WallpaperFit>(
   () => settings.value.wallpaperFit ?? DEFAULT_WALLPAPER_FIT,
 );
@@ -347,6 +384,10 @@ function courseStatusLabel(course: Course): string {
   }
   if (status === 'ended') return '已结束';
   return '';
+}
+
+function courseStickerLabel(course: Course): string {
+  return weekStickerLabel(course.weeks);
 }
 
 // ---------- 上午 / 下午 / 晚间分组与网格行映射 ----------
@@ -591,6 +632,37 @@ function syncViewWeekToCurrent(reference = new Date()) {
 
 const suppressClick = ref(false);
 let suppressClickTimer: number | undefined;
+let courseDragActive = false;
+
+interface CourseDragState {
+  course: Course;
+  x: number;
+  y: number;
+  targetDay: number | null;
+  targetStart: number | null;
+  targetEnd: number | null;
+}
+
+const courseDrag = ref<CourseDragState | null>(null);
+const courseDragConflict = computed(() => {
+  const drag = courseDrag.value;
+  if (
+    !drag ||
+    drag.targetDay === null ||
+    drag.targetStart === null ||
+    drag.targetEnd === null
+  ) {
+    return false;
+  }
+  return courses.value.some(
+    (item) =>
+      item.id !== drag.course.id &&
+      item.day === drag.targetDay &&
+      item.start <= (drag.targetEnd as number) &&
+      item.end >= (drag.targetStart as number) &&
+      weeksOverlap(item.weeks, drag.course.weeks),
+  );
+});
 
 function suppressNextClick() {
   suppressClick.value = true;
@@ -636,6 +708,11 @@ function attachHorizontalSwipe(event: PointerEvent, options: SwipeOptions) {
 
   function handleMove(moveEvent: PointerEvent) {
     if (moveEvent.pointerId !== pointerId) return;
+    if (courseDragActive) {
+      cleanup();
+      stopDragging();
+      return;
+    }
     const dx = moveEvent.clientX - startX;
     const dy = moveEvent.clientY - startY;
     if (!dragging) {
@@ -651,6 +728,10 @@ function attachHorizontalSwipe(event: PointerEvent, options: SwipeOptions) {
   function handleUp(upEvent: PointerEvent) {
     if (upEvent.pointerId !== pointerId) return;
     cleanup();
+    if (courseDragActive) {
+      stopDragging();
+      return;
+    }
     const dx = upEvent.clientX - startX;
     const dy = upEvent.clientY - startY;
     stopDragging();
@@ -717,6 +798,213 @@ function onDailyPointerDown(event: PointerEvent) {
       changeDay(dx < 0 ? 1 : -1);
     },
   });
+}
+
+// ---------- 课程拖动：长按课程 → 拖到其他天/节，边缘自动滚动 ----------
+
+function findDropCellAt(x: number, y: number): { day: number; period: number } | null {
+  const grid = gridEl.value;
+  if (!grid) return null;
+  const cells = grid.querySelectorAll<HTMLElement>('.cell');
+  for (const cell of cells) {
+    const rect = cell.getBoundingClientRect();
+    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+      const day = Number(cell.dataset.day);
+      const period = Number(cell.dataset.period);
+      if (Number.isInteger(day) && Number.isInteger(period)) {
+        return { day, period };
+      }
+    }
+  }
+  return null;
+}
+
+function dropRangeForPeriod(course: Course, period: number): { start: number; end: number } {
+  const span = Math.max(1, course.end - course.start + 1);
+  let start = period;
+  // 标准课程占连续两小节：落到任意一行时吸附到该大节（如第 4 节 → 3-4 节）
+  if (span === 2) {
+    start = period % 2 === 0 ? period - 1 : period;
+  } else if (span > 1) {
+    start = Math.min(period, PERIODS.length - span + 1);
+  }
+  start = Math.max(1, start);
+  return { start, end: Math.min(PERIODS.length, start + span - 1) };
+}
+
+function updateCourseDragAt(x: number, y: number) {
+  const drag = courseDrag.value;
+  if (!drag) return;
+  drag.x = x;
+  drag.y = y;
+  const cell = findDropCellAt(x, y);
+  if (!cell) return;
+  const range = dropRangeForPeriod(drag.course, cell.period);
+  drag.targetDay = cell.day;
+  drag.targetStart = range.start;
+  drag.targetEnd = range.end;
+}
+
+function isDragTargetCell(day: number, period: number): boolean {
+  const drag = courseDrag.value;
+  return (
+    !!drag &&
+    drag.targetDay === day &&
+    drag.targetStart !== null &&
+    drag.targetEnd !== null &&
+    period >= drag.targetStart &&
+    period <= drag.targetEnd
+  );
+}
+
+function onCoursePointerDown(event: PointerEvent, course: Course) {
+  if (page.value !== 'week' || showSplash.value) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+  const pointerId = event.pointerId;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let lastX = startX;
+  let lastY = startY;
+  let active = false;
+  let pressTimer: number | undefined;
+  let rafId: number | undefined;
+
+  function cleanup() {
+    if (pressTimer) {
+      window.clearTimeout(pressTimer);
+      pressTimer = undefined;
+    }
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = undefined;
+    }
+    window.removeEventListener('pointermove', handleMove);
+    window.removeEventListener('pointerup', handleUp);
+    window.removeEventListener('pointercancel', handleCancel);
+  }
+
+  function finishDrag() {
+    active = false;
+    courseDragActive = false;
+    courseDrag.value = null;
+    gridEl.value?.classList.remove('course-dragging');
+    cleanup();
+  }
+
+  function autoScrollTick() {
+    if (!active) return;
+    const grid = gridEl.value;
+    if (grid) {
+      const rect = grid.getBoundingClientRect();
+      const edge = 58;
+      let delta = 0;
+      if (lastY < rect.top + edge && lastY > rect.top - 40) {
+        delta = -Math.ceil((rect.top + edge - lastY) / 4);
+      } else if (lastY > rect.bottom - edge && lastY < rect.bottom + 40) {
+        delta = Math.ceil((lastY - (rect.bottom - edge)) / 4);
+      }
+      if (delta) {
+        const before = grid.scrollTop;
+        grid.scrollTop += Math.max(-16, Math.min(16, delta));
+        if (grid.scrollTop !== before) {
+          updateCourseDragAt(lastX, lastY);
+        }
+      }
+    }
+    rafId = requestAnimationFrame(autoScrollTick);
+  }
+
+  function activate() {
+    pressTimer = undefined;
+    active = true;
+    courseDragActive = true;
+    gridEl.value?.classList.add('course-dragging');
+    courseDrag.value = {
+      course,
+      x: lastX,
+      y: lastY,
+      targetDay: course.day,
+      targetStart: course.start,
+      targetEnd: course.end,
+    };
+    updateCourseDragAt(lastX, lastY);
+    rafId = requestAnimationFrame(autoScrollTick);
+  }
+
+  function handleMove(moveEvent: PointerEvent) {
+    if (moveEvent.pointerId !== pointerId) return;
+    lastX = moveEvent.clientX;
+    lastY = moveEvent.clientY;
+    if (!active) {
+      // 还没到长按时间就明显移动：取消拖动，让原有左右滑切周继续工作
+      if (Math.hypot(lastX - startX, lastY - startY) > 10) {
+        cleanup();
+      }
+      return;
+    }
+    moveEvent.preventDefault();
+    updateCourseDragAt(lastX, lastY);
+  }
+
+  function handleUp(upEvent: PointerEvent) {
+    if (upEvent.pointerId !== pointerId) return;
+    if (!active) {
+      cleanup();
+      return;
+    }
+    upEvent.preventDefault();
+    suppressNextClick();
+
+    const drag = courseDrag.value;
+    if (
+      drag &&
+      drag.targetDay !== null &&
+      drag.targetStart !== null &&
+      drag.targetEnd !== null
+    ) {
+      const targetDay = drag.targetDay;
+      const targetStart = drag.targetStart;
+      const targetEnd = drag.targetEnd;
+      const changed =
+        targetDay !== course.day ||
+        targetStart !== course.start ||
+        targetEnd !== course.end;
+      if (changed) {
+        const conflict = courses.value.some(
+          (item) =>
+            item.id !== course.id &&
+            item.day === targetDay &&
+            item.start <= targetEnd &&
+            item.end >= targetStart &&
+            weeksOverlap(item.weeks, course.weeks),
+        );
+        if (conflict) {
+          showToast('目标时间已有课程，未移动');
+        } else {
+          courses.value = courses.value.map((item) =>
+            item.id === course.id
+              ? { ...item, day: targetDay, start: targetStart, end: targetEnd }
+              : item,
+          );
+          showToast(
+            `已移动到 ${DAYS[targetDay - 1]} 第 ${targetStart}-${targetEnd} 节`,
+          );
+        }
+      }
+    }
+    finishDrag();
+  }
+
+  function handleCancel(cancelEvent: PointerEvent) {
+    if (cancelEvent.pointerId !== pointerId) return;
+    finishDrag();
+  }
+
+  window.addEventListener('pointermove', handleMove, { passive: false });
+  window.addEventListener('pointerup', handleUp);
+  window.addEventListener('pointercancel', handleCancel);
+  pressTimer = window.setTimeout(activate, 360);
 }
 
 function onRipplePointerDown(event: PointerEvent) {
@@ -1000,10 +1288,19 @@ async function submitImport() {
 // ---------- 课表分享与分享码导入 ----------
 
 const showShare = ref(false);
+const showLearning = ref(false);
 const shareMode = ref<'share' | 'import'>('share');
 const shareTextValue = ref('');
 const shareError = ref('');
 const shareBusy = ref(false);
+const shareScanBusy = ref(false);
+const shareQrVisible = ref(false);
+const shareQrLoading = ref(false);
+const shareQrBusy = ref(false);
+const shareQrDataUrl = ref('');
+const shareQrText = ref('');
+const shareQrError = ref('');
+const shareQrSuggestion = ref('');
 const shareImportInput = ref('');
 const shareImportError = ref('');
 const shareImportPreview = ref<SharedTimetable | null>(null);
@@ -1035,6 +1332,13 @@ function openShare(mode: 'share' | 'import' = 'share') {
   shareImportError.value = '';
   shareImportPreview.value = null;
   shareImportStart.value = '';
+  shareQrVisible.value = false;
+  shareQrLoading.value = false;
+  shareQrBusy.value = false;
+  shareQrDataUrl.value = '';
+  shareQrText.value = '';
+  shareQrError.value = '';
+  shareQrSuggestion.value = '';
   refreshShareText();
 }
 
@@ -1045,6 +1349,13 @@ function closeShare() {
   shareImportPreview.value = null;
   shareImportInput.value = '';
   shareImportStart.value = '';
+  shareQrVisible.value = false;
+  shareQrLoading.value = false;
+  shareQrBusy.value = false;
+  shareQrDataUrl.value = '';
+  shareQrText.value = '';
+  shareQrError.value = '';
+  shareQrSuggestion.value = '';
 }
 
 function switchShareMode(mode: 'share' | 'import') {
@@ -1064,6 +1375,121 @@ function openShareFromImport() {
 function selectShareText(event: FocusEvent) {
   const el = event.target as HTMLTextAreaElement | null;
   el?.select();
+}
+
+async function copyShareText() {
+  if (!shareTextValue.value) refreshShareText();
+  if (!shareTextValue.value) {
+    shareError.value = shareError.value || '当前没有可分享的课程';
+    return;
+  }
+  try {
+    await writeClipboard(shareTextValue.value, '.share-text');
+    shareError.value = '';
+    showToast('分享内容已复制');
+  } catch {
+    shareError.value = '复制失败，请长按文本框手动复制';
+  }
+}
+
+async function writeClipboard(text: string, fallbackSelector?: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const el = fallbackSelector
+    ? document.querySelector<HTMLTextAreaElement>(fallbackSelector)
+    : null;
+  if (!el) throw new Error('copy unavailable');
+  el.focus();
+  el.select();
+  if (!document.execCommand('copy')) throw new Error('copy failed');
+}
+
+async function generateShareQr() {
+  shareQrError.value = '';
+  shareQrSuggestion.value = '';
+  if (!courses.value.length) {
+    shareQrDataUrl.value = '';
+    shareQrText.value = '';
+    shareQrError.value = '当前没有可分享的课程';
+    return;
+  }
+  shareQrLoading.value = true;
+  try {
+    const result = await renderShareQrForTimetable({
+      courses: courses.value,
+      semesterStart: semesterStart.value,
+    });
+    if (!result.ok) {
+      shareQrDataUrl.value = '';
+      shareQrText.value = '';
+      shareQrError.value = result.error;
+      shareQrSuggestion.value =
+        result.suggestion ?? '可以改用文本分享或系统分享。';
+    } else {
+      shareQrDataUrl.value = result.dataUrl;
+      shareQrText.value = result.text;
+    }
+  } catch (err) {
+    shareQrDataUrl.value = '';
+    shareQrText.value = '';
+    shareQrError.value = errorText(err) || '生成二维码失败，请改用文本分享';
+  } finally {
+    shareQrLoading.value = false;
+  }
+}
+
+async function toggleShareQr() {
+  if (shareQrVisible.value) {
+    shareQrVisible.value = false;
+    return;
+  }
+  shareQrVisible.value = true;
+  await generateShareQr();
+}
+
+async function copyQrText() {
+  if (!shareQrText.value) return;
+  try {
+    await writeClipboard(shareQrText.value);
+    shareQrError.value = '';
+    showToast('二维码分享文本已复制');
+  } catch {
+    shareQrError.value = '复制失败，请稍后重试或改用文本分享';
+  }
+}
+
+async function shareQrImageAction() {
+  if (!shareQrDataUrl.value || shareQrBusy.value) return;
+  shareQrBusy.value = true;
+  shareQrError.value = '';
+  shareQrSuggestion.value = '';
+  try {
+    await shareQrImageNative(shareQrDataUrl.value, '分享课表二维码');
+  } catch (err) {
+    shareQrError.value = errorText(err) || '分享二维码图片失败';
+  } finally {
+    shareQrBusy.value = false;
+  }
+}
+
+async function scanShareImport() {
+  if (shareScanBusy.value) return;
+  shareImportError.value = '';
+  shareScanBusy.value = true;
+  try {
+    const text = await scanQrCode('将课表二维码放入取景框内');
+    shareImportInput.value = text;
+    parseShareImport();
+  } catch (err) {
+    const message = errorText(err) || '扫码失败，请重试';
+    if (!message.includes('已取消')) {
+      shareImportError.value = message;
+    }
+  } finally {
+    shareScanBusy.value = false;
+  }
 }
 
 async function shareCurrentTimetable() {
@@ -1345,7 +1771,7 @@ async function openUpdateLink(url: string | null | undefined) {
     await openExternalUrl(url);
   } catch (err) {
     updateOpenError.value =
-      errorText(err) || '无法打开链接，请手动访问 GitHub Releases';
+      errorText(err) || '无法打开链接，请稍后重试';
   }
 }
 
@@ -1357,22 +1783,46 @@ function openReleasePage() {
   void openUpdateLink(updateRelease.value?.htmlUrl);
 }
 
+function openFallbackUpdate() {
+  void openUpdateLink(FALLBACK_UPDATE.url);
+}
+
+async function copyFallbackPassword() {
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error('剪贴板不可用');
+    }
+    await navigator.clipboard.writeText(FALLBACK_UPDATE.password);
+    showToast(`蓝奏云提取码已复制：${FALLBACK_UPDATE.password}`);
+  } catch {
+    // WebView 或浏览器剪贴板不可用时，至少把提取码显示出来，方便手动输入
+    showToast(`蓝奏云提取码：${FALLBACK_UPDATE.password}`);
+  }
+}
+
 // ---------- 外观：壁纸与主题色 ----------
 
 const showAppearance = ref(false);
 const appearanceError = ref('');
 const wallpaperLoading = ref(false);
 const wallpaperInput = ref<HTMLInputElement | null>(null);
+const splashLoading = ref(false);
+const splashInput = ref<HTMLInputElement | null>(null);
+const widgetRefreshStatus = ref<WidgetRefreshStatus | null>(null);
+const widgetPrecisionBusy = ref(false);
+const widgetPrecisionError = ref('');
 
 function openAppearance() {
   appearanceError.value = '';
   updateStatusText.value = '';
   updateStatusFailed.value = false;
+  widgetPrecisionError.value = '';
+  void refreshWidgetPrecisionStatus();
   showAppearance.value = true;
 }
 
 function closeAppearance() {
-  if (wallpaperLoading.value) return;
+  if (wallpaperLoading.value || splashLoading.value) return;
   showAppearance.value = false;
   appearanceError.value = '';
 }
@@ -1410,6 +1860,138 @@ function removeWallpaper() {
   }
   wallpaper.value = undefined;
   appearanceError.value = '';
+}
+
+function clearSplashTimer() {
+  if (splashTimer) {
+    window.clearTimeout(splashTimer);
+    splashTimer = undefined;
+  }
+}
+
+function dismissSplash() {
+  clearSplashTimer();
+  showSplash.value = false;
+  splashPreview.value = false;
+}
+
+function previewSplash() {
+  clearSplashTimer();
+  splashPreview.value = true;
+  showSplash.value = true;
+}
+
+function scheduleSplashAutoDismiss() {
+  clearSplashTimer();
+  if (!showSplash.value || splashPreview.value) return;
+  splashTimer = window.setTimeout(() => {
+    dismissSplash();
+  }, SPLASH_DURATION_MS);
+}
+
+function pickSplashImage() {
+  if (splashLoading.value) return;
+  splashInput.value?.click();
+}
+
+async function onSplashImageChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  appearanceError.value = '';
+  splashLoading.value = true;
+  try {
+    const dataUrl = await compressImageFile(file, {
+      maxSide: MAX_SPLASH_IMAGE_SIDE,
+      maxDataUrlLength: MAX_SPLASH_IMAGE_LENGTH,
+    });
+    if (!saveSplashImage(dataUrl)) {
+      throw new Error('图片太大，保存失败，请换一张更小的图片');
+    }
+    splashImage.value = dataUrl;
+  } catch (err) {
+    appearanceError.value = errorText(err) || '处理开屏图片失败';
+  } finally {
+    splashLoading.value = false;
+  }
+}
+
+function removeSplashImage() {
+  if (!splashImage.value) return;
+  if (!saveSplashImage(undefined)) {
+    appearanceError.value = '移除开屏图片失败';
+    return;
+  }
+  splashImage.value = undefined;
+  appearanceError.value = '';
+}
+
+function saveSplashSetting(patch: Partial<AppSettings>): boolean {
+  const ok = persistSettings(patch, '保存开屏页设置失败');
+  appearanceError.value = ok ? '' : '保存开屏页设置失败，可能是本地存储空间不足';
+  return ok;
+}
+
+function setSplashStyle(style: SplashStyle) {
+  if (splashStyle.value === style) return;
+  saveSplashSetting({ splashStyle: style });
+}
+
+function toggleSplashEnabled() {
+  saveSplashSetting({ splashEnabled: !splashEnabled.value });
+}
+
+async function refreshWidgetPrecisionStatus() {
+  if (!isNativePlatform) return;
+  try {
+    widgetRefreshStatus.value = await getWidgetRefreshStatus();
+  } catch {
+    // 读取状态失败不阻塞外观设置；保留上一次状态/默认关闭
+  }
+}
+
+async function toggleWidgetHighPrecision() {
+  if (widgetPrecisionBusy.value) return;
+  if (!widgetRefreshStatus.value) {
+    await refreshWidgetPrecisionStatus();
+  }
+  const nextEnabled = !(widgetRefreshStatus.value?.highPrecision ?? false);
+  widgetPrecisionBusy.value = true;
+  widgetPrecisionError.value = '';
+  try {
+    const next = await setWidgetPrecision(nextEnabled);
+    widgetRefreshStatus.value = next;
+    if (nextEnabled && !next.exactAlarmAllowed) {
+      widgetPrecisionError.value =
+        '未授予“闹钟和提醒”权限，已自动降级为低功耗刷新';
+    }
+  } catch (err) {
+    widgetPrecisionError.value =
+      errorText(err) || '保存小组件刷新设置失败';
+  } finally {
+    widgetPrecisionBusy.value = false;
+  }
+}
+
+async function openWidgetExactAlarmSettings() {
+  try {
+    const result = await openExactAlarmSettings();
+    if (!result.opened) {
+      widgetPrecisionError.value =
+        '无法打开系统设置，请到“系统设置 → 应用 → 特殊应用权限 → 闹钟和提醒”中开启';
+    } else {
+      widgetPrecisionError.value = '';
+    }
+    await refreshWidgetPrecisionStatus();
+    if (widgetRefreshStatus.value?.needsExactAlarmPermission) {
+      widgetPrecisionError.value =
+        '未授予“闹钟和提醒”权限，已自动降级为低功耗刷新';
+    }
+  } catch (err) {
+    widgetPrecisionError.value =
+      errorText(err) || '无法打开系统设置，请手动到系统设置中开启';
+  }
 }
 
 function setAccent(color: string) {
@@ -1536,6 +2118,7 @@ function refreshOnForeground() {
   scheduleClockTick();
   syncViewWeekToCurrent(now.value);
   autoCheckForUpdates();
+  void refreshWidgetPrecisionStatus();
 }
 
 function handleVisibilityChange() {
@@ -1562,6 +2145,7 @@ onMounted(() => {
   now.value = new Date();
   syncViewWeekToCurrent(now.value);
   scheduleClockTick();
+  scheduleSplashAutoDismiss();
   autoUpdateTimer = window.setTimeout(() => {
     autoCheckForUpdates();
   }, 1500);
@@ -1575,6 +2159,7 @@ onBeforeUnmount(() => {
   if (clockTimer) window.clearTimeout(clockTimer);
   if (dayMotionTimer) window.clearTimeout(dayMotionTimer);
   if (autoUpdateTimer) window.clearTimeout(autoUpdateTimer);
+  clearSplashTimer();
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('focus', handleWindowFocus);
 });
@@ -1588,6 +2173,76 @@ onBeforeUnmount(() => {
     @click.capture="onCaptureClick"
     @pointerdown="onRipplePointerDown"
   >
+    <!-- 开屏页：默认关闭，可在外观中开启；开启后冷启动展示 2 秒，点击可跳过 -->
+    <Transition name="splash-fade">
+      <div
+        v-if="showSplash"
+        class="splash"
+        :class="`splash-${splashStyle}`"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="splashPreview ? '开屏页预览' : '开屏页'"
+        @click="dismissSplash"
+      >
+        <template v-if="splashStyle === 'poster'">
+          <img
+            v-if="splashImage"
+            class="splash-poster-image"
+            :src="splashImage"
+            alt=""
+            draggable="false"
+            decoding="async"
+          />
+          <div class="splash-scrim" aria-hidden="true" />
+        </template>
+
+        <template v-else-if="splashStyle === 'card'">
+          <img
+            v-if="splashImage"
+            class="splash-card-bg"
+            :src="splashImage"
+            alt=""
+            draggable="false"
+            decoding="async"
+          />
+          <div
+            class="splash-photo-card"
+            :class="{ 'splash-photo-card-fallback': !splashImage }"
+            aria-hidden="true"
+          >
+            <img
+              v-if="splashImage"
+              :src="splashImage"
+              alt=""
+              draggable="false"
+              decoding="async"
+            />
+            <template v-else>
+              <span class="splash-ring" />
+              <span class="splash-ring splash-ring-small" />
+            </template>
+          </div>
+        </template>
+
+        <template v-else>
+          <span class="splash-orb splash-orb-a" aria-hidden="true" />
+          <span class="splash-orb splash-orb-b" aria-hidden="true" />
+        </template>
+
+        <div class="splash-brand">
+          <span class="splash-mark" aria-hidden="true">C</span>
+          <div class="splash-brand-copy">
+            <div class="splash-title">ClassUp</div>
+            <div class="splash-subtitle">让每一天的课程一目了然</div>
+          </div>
+        </div>
+
+        <div class="splash-skip">
+          {{ splashPreview ? '点击关闭预览' : '点击跳过' }}
+        </div>
+      </div>
+    </Transition>
+
     <div
       v-if="wallpaper"
       class="wallpaper"
@@ -1725,6 +2380,13 @@ onBeforeUnmount(() => {
             :key="`cell-${slot.period}-${di}`"
             type="button"
             class="cell"
+            :class="{
+              'drag-target': isDragTargetCell(di + 1, slot.period),
+              'drag-target-blocked':
+                isDragTargetCell(di + 1, slot.period) && courseDragConflict,
+            }"
+            :data-day="di + 1"
+            :data-period="slot.period"
             :aria-label="`${DAYS[di]}第 ${slot.period} 节，添加课程`"
             :style="{ gridColumn: di + 2, gridRow: slot.row }"
             @click="openNew(di + 1, slot.period)"
@@ -1736,14 +2398,27 @@ onBeforeUnmount(() => {
           :key="course.id"
           type="button"
           class="course"
-          :class="statusFor(course)"
+          :class="[
+            statusFor(course),
+            {
+              'has-sticker': !!courseStickerLabel(course),
+              dragging: courseDrag?.course.id === course.id,
+            },
+          ]"
           :style="{
             gridColumn: course.day + 1,
             gridRow: weekCourseRow(course),
             background: course.color,
           }"
+          @pointerdown="onCoursePointerDown($event, course)"
+          @contextmenu.prevent
           @click="openEdit(course)"
         >
+          <span
+            v-if="courseStickerLabel(course)"
+            class="course-sticker"
+            :title="`${courseStickerLabel(course)}课程`"
+          >{{ courseStickerLabel(course) }}</span>
           <strong>{{ course.name }}</strong>
           <span v-if="course.room">@{{ course.room }}</span>
           <span v-if="course.teacher">{{ course.teacher }}</span>
@@ -1819,7 +2494,7 @@ onBeforeUnmount(() => {
                 :key="course.id"
                 type="button"
                 class="day-course"
-                :class="statusFor(course)"
+                :class="[statusFor(course), { 'has-sticker': !!courseStickerLabel(course) }]"
                 :style="{
                   gridColumn: 2,
                   gridRow: dayCourseRow(course),
@@ -1827,6 +2502,11 @@ onBeforeUnmount(() => {
                 }"
                 @click="openEdit(course)"
               >
+                <span
+                  v-if="courseStickerLabel(course)"
+                  class="course-sticker"
+                  :title="`${courseStickerLabel(course)}课程`"
+                >{{ courseStickerLabel(course) }}</span>
                 <strong>{{ course.name }}</strong>
                 <span v-if="course.room">@{{ course.room }}</span>
                 <span v-if="course.teacher">{{ course.teacher }}</span>
@@ -1845,6 +2525,7 @@ onBeforeUnmount(() => {
         <div class="foot-actions">
           <button type="button" class="pill" @click="openImport">导入课表</button>
           <button type="button" class="pill" @click="openShare('share')">分享课表</button>
+          <button type="button" class="pill" @click="showLearning = true">学习</button>
           <button type="button" class="pill" @click="openReminders">时间提醒</button>
           <button type="button" class="pill" @click="openAppearance">外观</button>
         </div>
@@ -2106,12 +2787,63 @@ onBeforeUnmount(() => {
             <p class="hint">
               分享内容只包含课程信息和开学第一周周一，不包含学号、密码。点击「系统分享」会打开手机分享面板。
             </p>
+            <div v-if="shareQrVisible" class="share-qr-panel">
+              <div v-if="shareQrLoading" class="hint share-qr-loading">
+                正在生成二维码…
+              </div>
+              <template v-else-if="shareQrDataUrl">
+                <img
+                  class="share-qr-image"
+                  :src="shareQrDataUrl"
+                  alt="ClassUp 课表分享二维码"
+                />
+                <p class="hint">
+                  同学用 ClassUp 打开「分享课表 → 用分享码导入 → 扫码导入」扫描即可；
+                  二维码只包含课表分享码，不包含学号、密码。
+                </p>
+                <div class="buttons share-buttons share-qr-actions">
+                  <span class="spacer" />
+                  <button
+                    v-if="isNativePlatform"
+                    type="button"
+                    class="btn small"
+                    :disabled="shareQrBusy"
+                    @click="shareQrImageAction"
+                  >
+                    {{ shareQrBusy ? '正在打开…' : '分享二维码图片' }}
+                  </button>
+                  <button type="button" class="btn small" @click="copyQrText">
+                    复制二维码文本
+                  </button>
+                </div>
+              </template>
+              <template v-else-if="shareQrError">
+                <p class="error">{{ shareQrError }}</p>
+                <p v-if="shareQrSuggestion" class="hint">{{ shareQrSuggestion }}</p>
+              </template>
+            </div>
             <p v-if="shareError" class="error">{{ shareError }}</p>
           </template>
           <p v-else class="note">当前还没有可分享的课程。</p>
           <div class="buttons share-buttons">
             <span class="spacer" />
             <button type="button" class="btn" @click="closeShare">关闭</button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="!courses.length"
+              @click="copyShareText"
+            >
+              复制内容
+            </button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="!courses.length || shareQrLoading"
+              @click="toggleShareQr"
+            >
+              {{ shareQrVisible ? '收起二维码' : '生成二维码' }}
+            </button>
             <button
               type="button"
               class="btn primary"
@@ -2166,6 +2898,14 @@ onBeforeUnmount(() => {
           <div class="buttons share-buttons">
             <span class="spacer" />
             <button type="button" class="btn" @click="closeShare">取消</button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="shareScanBusy"
+              @click="scanShareImport"
+            >
+              {{ shareScanBusy ? '扫码中…' : '扫码导入' }}
+            </button>
             <button
               type="button"
               class="btn"
@@ -2381,6 +3121,134 @@ onBeforeUnmount(() => {
         </section>
 
         <section class="appearance-section">
+          <h3>开屏页</h3>
+          <div
+            v-if="splashImage"
+            class="splash-image-preview"
+            :style="{ backgroundImage: `url(${splashImage})` }"
+          />
+          <div class="buttons splash-setting-buttons">
+            <button
+              type="button"
+              class="btn"
+              :disabled="splashLoading"
+              @click="pickSplashImage"
+            >
+              {{ splashLoading ? '处理中…' : '选择开屏图片' }}
+            </button>
+            <button
+              v-if="splashImage"
+              type="button"
+              class="btn danger"
+              :disabled="splashLoading"
+              @click="removeSplashImage"
+            >
+              移除图片
+            </button>
+            <button type="button" class="btn" @click="previewSplash">
+              预览开屏页
+            </button>
+          </div>
+          <input
+            ref="splashInput"
+            class="file-input"
+            type="file"
+            accept="image/*"
+            @change="onSplashImageChange"
+          />
+          <div class="display-row">
+            <span class="display-label">样式</span>
+            <div class="segmented" role="group" aria-label="开屏页样式">
+              <button
+                v-for="style in SPLASH_STYLES"
+                :key="style.value"
+                type="button"
+                class="seg-btn"
+                :class="{ active: splashStyle === style.value }"
+                :aria-pressed="splashStyle === style.value"
+                @click="setSplashStyle(style.value)"
+              >
+                {{ style.label }}
+              </button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <strong>启动时显示</strong>
+              <p class="hint">
+                冷启动先展示开屏页，约 2 秒后自动进入；点击开屏页可立即跳过。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              :class="{ on: splashEnabled }"
+              :aria-checked="splashEnabled"
+              aria-label="启动时显示开屏页"
+              @click="toggleSplashEnabled"
+            >
+              <span class="switch-knob" />
+            </button>
+          </div>
+          <p class="hint">
+            {{ splashStyleHint }} 图片只在本机压缩保存，不会上传。
+          </p>
+        </section>
+
+        <section v-if="isNativePlatform" class="appearance-section">
+          <h3>桌面小组件</h3>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <strong>高精度刷新</strong>
+              <p class="hint">
+                默认低功耗：在课程开始/结束和每日零点附近刷新，系统可能延迟几分钟。
+                开启后按课程边界精确刷新，上课期间每分钟更新进度；需要“闹钟和提醒”权限，耗电略增。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              :class="{ on: !!widgetRefreshStatus?.highPrecision }"
+              :aria-checked="!!widgetRefreshStatus?.highPrecision"
+              :disabled="widgetPrecisionBusy || !widgetRefreshStatus"
+              aria-label="小组件高精度刷新"
+              @click="toggleWidgetHighPrecision"
+            >
+              <span class="switch-knob" />
+            </button>
+          </div>
+          <p v-if="widgetRefreshStatus" class="hint">
+            下次刷新：{{ widgetRefreshStatus.nextRefreshLabel }}（{{
+              widgetRefreshStatus.effectivePrecision === 'exact'
+                ? '高精度'
+                : '低功耗，可能延迟'
+            }}）<template v-if="!widgetRefreshStatus.widgetCount"> · 尚未添加小组件</template>
+          </p>
+          <div
+            v-if="widgetRefreshStatus?.needsExactAlarmPermission || widgetPrecisionError"
+            class="update-fallback"
+          >
+            <p class="hint">
+              {{
+                widgetPrecisionError ||
+                '未授予“闹钟和提醒”权限，已自动降级为低功耗刷新。'
+              }}
+            </p>
+            <div class="buttons update-fallback-actions">
+              <button
+                type="button"
+                class="btn small"
+                @click="openWidgetExactAlarmSettings"
+              >
+                去开启
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="appearance-section">
           <h3>主题色（色盘）</h3>
           <div class="swatches">
             <button
@@ -2446,6 +3314,29 @@ onBeforeUnmount(() => {
             >
               {{ updateStatusText }}
             </p>
+            <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
+            <div v-if="updateStatusFailed" class="update-fallback about-fallback">
+              <p class="hint">
+                GitHub 暂时不可用，可改用蓝奏云备用下载；提取码
+                <strong>{{ FALLBACK_UPDATE.password }}</strong>
+              </p>
+              <div class="buttons update-fallback-actions">
+                <button
+                  type="button"
+                  class="btn small"
+                  @click="openFallbackUpdate"
+                >
+                  打开蓝奏云
+                </button>
+                <button
+                  type="button"
+                  class="btn small"
+                  @click="copyFallbackPassword"
+                >
+                  复制提取码
+                </button>
+              </div>
+            </div>
             <p class="hint about-copy">© 2026 ClassUp · 仅供学习交流</p>
           </div>
         </section>
@@ -2529,6 +3420,30 @@ onBeforeUnmount(() => {
       </form>
     </div>
 
+    <!-- 拖动课程时的浮层预览 -->
+    <div
+      v-if="courseDrag"
+      class="course-drag-ghost"
+      :style="{
+        left: `${courseDrag.x}px`,
+        top: `${courseDrag.y}px`,
+        background: courseDrag.course.color,
+      }"
+      aria-hidden="true"
+    >
+      <strong>{{ courseDrag.course.name }}</strong>
+      <span v-if="courseDrag.course.room">@{{ courseDrag.course.room }}</span>
+      <span class="course-drag-hint">
+        <template v-if="courseDrag.targetDay !== null">
+          → {{ DAYS[courseDrag.targetDay - 1] }} {{ courseDrag.targetStart }}–{{
+            courseDrag.targetEnd
+          }}
+          节{{ courseDragConflict ? '（冲突）' : '' }}
+        </template>
+        <template v-else>拖动到课表格子</template>
+      </span>
+    </div>
+
     <!-- 发现新版本 -->
     <div v-if="showUpdate && updateRelease" class="overlay" @click.self="closeUpdateModal">
       <div class="editor update-editor" role="dialog" aria-modal="true" aria-label="发现新版本">
@@ -2546,6 +3461,28 @@ onBeforeUnmount(() => {
           点击「下载 APK」会在浏览器打开下载；安装时如系统提示，请允许安装来自此来源的应用。
           下载完成后按系统提示覆盖安装即可。
         </p>
+        <div class="update-fallback">
+          <p class="hint">
+            GitHub 下载慢或打不开时，可使用蓝奏云备用下载；提取码
+            <strong>{{ FALLBACK_UPDATE.password }}</strong>
+          </p>
+          <div class="buttons update-fallback-actions">
+            <button
+              type="button"
+              class="btn small"
+              @click="openFallbackUpdate"
+            >
+              打开蓝奏云
+            </button>
+            <button
+              type="button"
+              class="btn small"
+              @click="copyFallbackPassword"
+            >
+              复制提取码
+            </button>
+          </div>
+        </div>
         <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
         <div class="buttons update-buttons">
           <span class="spacer" />
@@ -2577,6 +3514,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <LearningSheet v-model:open="showLearning" />
 
     <div v-if="toast" class="toast" role="status">{{ toast }}</div>
   </div>
@@ -2909,6 +3848,10 @@ onBeforeUnmount(() => {
   transition: none !important;
 }
 
+.grid.course-dragging {
+  touch-action: none;
+}
+
 .group-label {
   display: flex;
   align-items: center;
@@ -2988,7 +3931,20 @@ onBeforeUnmount(() => {
   background: var(--brand-soft);
 }
 
+.cell.drag-target {
+  background: var(--brand-soft);
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+
+.cell.drag-target-blocked {
+  background: rgba(214, 69, 69, 0.12);
+  box-shadow: inset 0 0 0 2px #d64545;
+}
+
 .course {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
   z-index: 1;
   overflow: hidden;
   border-radius: 8px;
@@ -3008,6 +3964,49 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.course.dragging {
+  opacity: 0.28;
+}
+
+.course-drag-ghost {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 94px;
+  padding: 6px 7px;
+  border-radius: 11px;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.25;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.3);
+  transform: translate(-50%, -68%);
+  pointer-events: none;
+  opacity: 0.97;
+}
+
+.course-drag-ghost strong {
+  font-size: 11px;
+  font-weight: 700;
+  word-break: break-all;
+}
+
+.course-drag-ghost span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.9;
+}
+
+.course-drag-ghost .course-drag-hint {
+  margin-top: 2px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.25);
+  font-size: 8.5px;
+  white-space: normal;
+}
+
 .course:active {
   filter: brightness(0.94);
 }
@@ -3016,6 +4015,38 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 600;
   word-break: break-all;
+}
+
+.course.has-sticker strong,
+.day-course.has-sticker strong {
+  padding-right: 19px;
+}
+
+.course .course-sticker,
+.day-course .course-sticker {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 2;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f2430;
+  font-size: 7.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  opacity: 1;
+  overflow: visible;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+  pointer-events: none;
+}
+
+.day-course .course-sticker {
+  top: 8px;
+  right: 8px;
+  padding: 2px 6px;
+  font-size: 9px;
 }
 
 .course span {
@@ -3342,6 +4373,40 @@ onBeforeUnmount(() => {
 
 .share-buttons {
   flex-wrap: wrap;
+}
+
+.share-qr-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f7f8fa;
+}
+
+.share-qr-panel .hint {
+  text-align: center;
+}
+
+.share-qr-image {
+  display: block;
+  width: min(100%, 240px);
+  height: auto;
+  padding: 6px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+}
+
+.share-qr-loading {
+  padding: 20px 0;
+}
+
+.share-qr-actions {
+  width: 100%;
+  margin-top: 0;
 }
 
 .link-btn {
@@ -3754,6 +4819,31 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+.update-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f7f8fa;
+}
+
+.update-fallback p {
+  margin: 0;
+}
+
+.update-fallback strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+.update-fallback-actions {
+  margin-top: 0;
+  flex-wrap: wrap;
+}
+
 .setting-row {
   display: flex;
   align-items: center;
@@ -3815,6 +4905,356 @@ onBeforeUnmount(() => {
   background-color: #eef1f6;
   background-size: cover;
   background-position: var(--wallpaper-focus, center);
+}
+
+.splash-image-preview {
+  height: 110px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: #eef1f6;
+  background-size: cover;
+  background-position: center;
+}
+
+.splash-setting-buttons {
+  flex-wrap: wrap;
+}
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding:
+    calc(24px + env(safe-area-inset-top))
+    calc(22px + env(safe-area-inset-right))
+    calc(34px + env(safe-area-inset-bottom))
+    calc(22px + env(safe-area-inset-left));
+  overflow: hidden;
+  color: #fff;
+  background: linear-gradient(155deg, var(--brand) 0%, #25365f 54%, #141b2e 100%);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.splash::before,
+.splash::after {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.splash::before {
+  top: -20vw;
+  right: -22vw;
+  width: 70vw;
+  height: 70vw;
+  max-width: 520px;
+  max-height: 520px;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 68%);
+}
+
+.splash::after {
+  bottom: -18vw;
+  left: -24vw;
+  width: 58vw;
+  height: 58vw;
+  max-width: 440px;
+  max-height: 440px;
+  background: radial-gradient(circle at 60% 40%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 70%);
+}
+
+.splash-poster-image,
+.splash-card-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.splash-poster-image {
+  animation: splash-zoom 5.5s ease-out both;
+}
+
+.splash-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 10, 22, 0.12) 0%,
+    rgba(6, 10, 22, 0.06) 36%,
+    rgba(6, 10, 22, 0.68) 100%
+  );
+  pointer-events: none;
+}
+
+.splash-brand {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  text-align: left;
+  animation: splash-rise 0.55s 0.06s ease-out both;
+}
+
+.splash-brand-copy {
+  min-width: 0;
+}
+
+.splash-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--brand);
+  font-size: 23px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  animation: splash-pop 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.splash-title {
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.24);
+}
+
+.splash-subtitle {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0.86;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.28);
+}
+
+.splash-skip {
+  position: absolute;
+  top: calc(14px + env(safe-area-inset-top));
+  right: calc(14px + env(safe-area-inset-right));
+  z-index: 3;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.26);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 10px;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+/* 居中卡片样式 */
+.splash-card {
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.splash-card::before {
+  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  background: linear-gradient(180deg, rgba(8, 12, 24, 0.28), rgba(8, 12, 24, 0.56));
+  z-index: 1;
+}
+
+.splash-card::after {
+  display: none;
+}
+
+.splash-card-bg {
+  filter: blur(28px) brightness(0.62) saturate(1.12);
+  transform: scale(1.15);
+}
+
+.splash-photo-card {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: min(62vw, 236px);
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border: 4px solid rgba(255, 255, 255, 0.72);
+  border-radius: 24px;
+  background: #1b2744;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38);
+  animation: splash-pop 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.splash-photo-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-user-drag: none;
+}
+
+.splash-photo-card-fallback {
+  background:
+    radial-gradient(circle at 25% 20%, rgba(255, 255, 255, 0.28), transparent 52%),
+    linear-gradient(145deg, var(--brand), #24345c);
+}
+
+.splash-ring {
+  position: absolute;
+  width: 68%;
+  aspect-ratio: 1;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-radius: 50%;
+}
+
+.splash-ring-small {
+  width: 42%;
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.splash-card .splash-brand {
+  align-items: center;
+  gap: 10px;
+  animation-delay: 0.12s;
+}
+
+.splash-card .splash-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  font-size: 19px;
+}
+
+.splash-card .splash-title {
+  font-size: 24px;
+}
+
+.splash-card .splash-subtitle {
+  font-size: 11px;
+}
+
+/* 极简标志样式 */
+.splash-minimal {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: linear-gradient(150deg, var(--brand) 0%, #2a3c69 56%, #151d33 100%);
+}
+
+.splash-minimal .splash-brand {
+  flex-direction: column;
+  gap: 14px;
+  text-align: center;
+  animation-delay: 0.06s;
+}
+
+.splash-minimal .splash-mark {
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+  font-size: 35px;
+}
+
+.splash-minimal .splash-title {
+  font-size: 38px;
+}
+
+.splash-minimal .splash-subtitle {
+  margin-top: 7px;
+  font-size: 13px;
+}
+
+.splash-orb {
+  position: absolute;
+  z-index: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(2px);
+}
+
+.splash-orb-a {
+  top: -16vw;
+  right: -18vw;
+  width: 62vw;
+  height: 62vw;
+  max-width: 460px;
+  max-height: 460px;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 68%);
+}
+
+.splash-orb-b {
+  bottom: -20vw;
+  left: -22vw;
+  width: 68vw;
+  height: 68vw;
+  max-width: 500px;
+  max-height: 500px;
+  background: radial-gradient(circle at 60% 40%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 70%);
+}
+
+.splash-fade-enter-active,
+.splash-fade-leave-active {
+  transition: opacity 0.32s ease;
+}
+
+.splash-fade-enter-from,
+.splash-fade-leave-to {
+  opacity: 0;
+}
+
+@keyframes splash-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.82) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes splash-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes splash-zoom {
+  from {
+    transform: scale(1.08);
+  }
+  to {
+    transform: scale(1);
+  }
 }
 
 .toast {
@@ -3915,6 +5355,11 @@ onBeforeUnmount(() => {
 
 .has-wallpaper .update-notes {
   background: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.has-wallpaper .update-fallback {
+  background: rgba(255, 255, 255, 0.32);
   border-color: rgba(255, 255, 255, 0.5);
 }
 
@@ -4083,6 +5528,11 @@ onBeforeUnmount(() => {
 
 .liquid-glass .update-notes {
   background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.liquid-glass .update-fallback {
+  background: rgba(255, 255, 255, 0.22);
   border-color: rgba(255, 255, 255, 0.45);
 }
 

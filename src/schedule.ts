@@ -1,7 +1,7 @@
 import { DAYS, PERIODS, PERIOD_ENDS } from './sample';
 import type { Course } from './types';
 import { isActiveInWeek } from './weeks';
-import { formatMonthDay } from './semester';
+import { formatISODate, formatMonthDay } from './semester';
 import { extractRoomNumber } from './room';
 
 export interface PeriodSlot {
@@ -212,16 +212,64 @@ export interface WidgetCourse {
   status: 'ongoing' | 'upcoming';
 }
 
+export type WidgetCourseStatus = 'ongoing' | 'upcoming' | 'ended';
+
+/**
+ * 1.3 新增：今天全部课程（含已结束）的原始时间，供 Android 原生小组件按当前时间重算。
+ *
+ * 为什么要把原始分钟数传给原生：小组件在 App 进程退出后仍需随时间自动更新
+ * （课程开始/进行中/已结束、剩余节数、今日课程时长进度）。仅传生成时刻的摘要
+ * 无法在后台重算，因此把今天全部课程（包括已结束课程）的起止分钟一并写入 payload；
+ * 原生只按当前本地时间做“状态/计数/进度”的纯函数重算，不涉及课表过滤、周次、校历等
+ * 业务规则（这些仍由本文件在生成 payload 时完成）。
+ */
+export interface WidgetRawCourse {
+  name: string;
+  /** 已提取的教室号；没有教室时为“教室待定” */
+  room: string;
+  /** 时间段，例如 08:00–09:45（由节次作息表计算） */
+  time: string;
+  /** 上午 / 下午 / 晚间 */
+  group: string;
+  /** 当天 00:00 起的分钟数，例如 08:00 = 480 */
+  startMinutes: number;
+  /** 当天 00:00 起的分钟数，例如 09:45 = 585 */
+  endMinutes: number;
+  /** 生成 payload 时的状态快照；原生会按当前时间重算，不依赖该字段 */
+  status: WidgetCourseStatus;
+}
+
+/** 1.3 起 payload 结构版本；原生可据此做兼容判断 */
+export const WIDGET_PAYLOAD_SCHEMA_VERSION = 2;
+
 export interface WidgetPayload {
+  /** 旧字段：周几，例如“周四” */
   weekday: string;
+  /**
+   * 本地日期，1.3 起为 YYYY-MM-DD。原生用它判断 payload 是否跨日（跨日后不再展示过期课程）。
+   * 旧版 payload 的 date 是展示用的 MM/DD，原生读取到非 ISO 格式时会回退旧渲染逻辑。
+   */
   date: string;
+  /** 1.3 新增：展示用短日期 MM/DD（旧展示格式，避免把 ISO 日期直接显示在卡片上） */
+  dateLabel: string;
   weekLabel: string;
+  /** 旧字段：生成时刻的未结束课程数；原生重算时会按当前时间覆盖 */
   remainingCount: number;
+  /** 旧字段：生成时刻的已结束课程数；原生重算时会按当前时间覆盖 */
   doneCount: number;
+  /** 旧字段：今天课程总数；原生重算时会按当前时间覆盖 */
   totalCount: number;
   emptyText: string;
+  /** 旧字段：生成时刻未结束的课程（旧原生/调试用）；原生重算使用 todayCourses */
   courses: WidgetCourse[];
+  /** 旧字段：生成时刻 HH:mm */
   updatedAt: string;
+  /** 1.3 新增：payload 结构版本 */
+  schemaVersion: number;
+  /** 1.3 新增：生成时刻的本地时间戳（毫秒），仅用于调试/排查 */
+  generatedAtEpochMs: number;
+  /** 1.3 新增：今天全部课程（含已结束），按开始时间排序，供原生重算 */
+  todayCourses: WidgetRawCourse[];
 }
 
 export interface WidgetBuildInput {
@@ -241,6 +289,13 @@ export interface WidgetBuildResult {
 /**
  * 生成桌面小组件所需的“今日未上课程摘要”与今日课程时长进度。
  * 已结束的课程只计入 doneCount/totalCount，不放进课程列表。
+ *
+ * 1.3 起同时输出原生重算所需的原始数据：
+ * - `date`（YYYY-MM-DD）与 `dateLabel`（MM/DD）用于日期新鲜度判断与展示；
+ * - `todayCourses` 包含今天全部课程（含已结束）的起止分钟，原生据此按当前本地时间重算
+ *   状态前缀、剩余/已上/总节数、课程时长进度与空状态文案；
+ * - `courses`、`remainingCount`、`doneCount`、`totalCount`、`emptyText`、`progress`
+ *   保持旧语义，旧原生或降级路径仍可正常显示。
  */
 export function buildWidgetData(input: WidgetBuildInput): WidgetBuildResult {
   const { courses, week, weekLabel, todayWeekday, now } = input;
@@ -271,6 +326,26 @@ export function buildWidgetData(input: WidgetBuildInput): WidgetBuildResult {
   const totalCount = todayCourses.length;
   const doneCount = totalCount - remaining.length;
 
+  const rawTodayCourses = todayCourses.map<WidgetRawCourse>((course) => {
+    const startMinutes = courseStartMinutes(course);
+    const endMinutes = courseEndMinutes(course);
+    const status: WidgetCourseStatus =
+      nowMinutes >= endMinutes
+        ? 'ended'
+        : nowMinutes >= startMinutes
+          ? 'ongoing'
+          : 'upcoming';
+    return {
+      name: course.name,
+      room: extractRoomNumber(course.room) || '教室待定',
+      time: courseTimeRange(course),
+      group: groupShortLabel(course.start),
+      startMinutes,
+      endMinutes,
+      status,
+    };
+  });
+
   let emptyText = '';
   if (week === null) emptyText = '不在教学周内';
   else if (!totalCount) emptyText = '今天没有课';
@@ -279,7 +354,8 @@ export function buildWidgetData(input: WidgetBuildInput): WidgetBuildResult {
   return {
     payload: {
       weekday: DAYS[todayWeekday - 1] ?? '',
-      date: formatMonthDay(now),
+      date: formatISODate(now),
+      dateLabel: formatMonthDay(now),
       weekLabel,
       remainingCount: remaining.length,
       doneCount,
@@ -287,6 +363,9 @@ export function buildWidgetData(input: WidgetBuildInput): WidgetBuildResult {
       emptyText,
       courses: remaining,
       updatedAt: formatClock(nowMinutes),
+      schemaVersion: WIDGET_PAYLOAD_SCHEMA_VERSION,
+      generatedAtEpochMs: now.getTime(),
+      todayCourses: rawTodayCourses,
     },
     progress: getDayCourseProgress(todayCourses, now).percent,
   };

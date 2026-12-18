@@ -4,6 +4,17 @@ export const RELEASES_API_URL =
 export const RELEASES_PAGE_URL = `${REPO_URL}/releases`;
 export const UPDATE_CACHE_KEY = 'classup.update.v1';
 export const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/**
+ * 备用下载途径（蓝奏云）。
+ * 只作为「检测到更新后」的备用下载入口，不参与版本检测：
+ * 蓝奏云是网页分享页，没有稳定的公开版本 API，无法可靠地自动比较版本。
+ * 链接或提取码变化时改这里并重新发版即可；打开前会经过白名单校验。
+ */
+export const FALLBACK_UPDATE = {
+  label: '备用下载（蓝奏云）',
+  url: 'https://wwbng.lanzouq.com/b01jtn2dhg',
+  password: '7fhg',
+} as const;
 const MAX_RELEASE_BODY_LENGTH = 6000;
 const FETCH_TIMEOUT_MS = 12_000;
 
@@ -67,6 +78,16 @@ export function isAllowedGithubUrl(value: unknown): value is string {
     typeof value === 'string' &&
     /^https:\/\/github\.com\/[^\s]+$/i.test(value)
   );
+}
+
+/** 只允许打开配置里这一条备用下载地址，不接受接口或其他来源传入的任意链接 */
+export function isAllowedFallbackUpdateUrl(value: unknown): value is string {
+  return value === FALLBACK_UPDATE.url;
+}
+
+/** 检测更新相关的外部链接白名单：GitHub 页面 + 固定蓝奏云备用地址 */
+export function isAllowedUpdateUrl(value: unknown): value is string {
+  return isAllowedGithubUrl(value) || isAllowedFallbackUpdateUrl(value);
 }
 
 /** 把 GitHub Releases API 的 JSON 规范化为前端需要的数据 */

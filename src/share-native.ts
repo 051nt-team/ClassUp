@@ -1,0 +1,54 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+export interface QrScanPlugin {
+  scan(options?: { prompt?: string }): Promise<
+    { text: string } | { cancelled: true }
+  >;
+}
+
+export interface ShareImagePlugin {
+  shareImage(options: {
+    imageDataUrl?: string;
+    base64?: string;
+    fileName?: string;
+    title?: string;
+  }): Promise<{ fileName?: string }>;
+}
+
+const QrScan = registerPlugin<QrScanPlugin>('QrScan');
+const ShareImage = registerPlugin<ShareImagePlugin>('ShareTimetable');
+
+/** 打开原生相机扫描二维码；用户取消时抛出可识别的“已取消扫码” */
+export async function scanQrCode(prompt?: string): Promise<string> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('请在安卓 App 内使用扫码导入');
+  }
+  const result = await QrScan.scan(
+    prompt ? { prompt } : undefined,
+  );
+  if (!result || 'cancelled' in result) {
+    throw new Error('已取消扫码');
+  }
+  if (!result.text || !result.text.trim()) {
+    throw new Error('未识别到二维码内容，请重试');
+  }
+  return result.text.trim();
+}
+
+/** 把二维码 PNG data URL 通过系统分享面板发送（需要原生 App） */
+export async function shareQrImage(
+  imageDataUrl: string,
+  title = '分享课表二维码',
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('请在安卓 App 内使用图片分享');
+  }
+  if (!imageDataUrl.startsWith('data:image/png;base64,')) {
+    throw new Error('二维码图片格式不正确');
+  }
+  await ShareImage.shareImage({
+    imageDataUrl,
+    fileName: 'classup-timetable-qr.png',
+    title,
+  });
+}

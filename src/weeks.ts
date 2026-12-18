@@ -71,6 +71,35 @@ export function isActiveInWeek(weeks: number[] | undefined, week: number): boole
   return !weeks || weeks.length === 0 || weeks.includes(week);
 }
 
+export type WeekParity = 'all' | 'odd' | 'even' | 'mixed';
+
+/**
+ * 判断课程周次的单双周属性：
+ * - 未设置/空数组：每周都上 → all
+ * - 全部奇数周 → odd（单周）
+ * - 全部偶数周 → even（双周）
+ * - 同时包含奇偶周 → mixed（例如 1-16 周，不贴单双周贴纸）
+ */
+export function getWeekParity(weeks?: number[]): WeekParity {
+  if (!weeks || !weeks.length) return 'all';
+  let hasOdd = false;
+  let hasEven = false;
+  for (const week of new Set(weeks)) {
+    if (week % 2 === 1) hasOdd = true;
+    else hasEven = true;
+    if (hasOdd && hasEven) return 'mixed';
+  }
+  return hasOdd ? 'odd' : 'even';
+}
+
+/** 单双周贴纸文字；每周都上或单双混合时返回空字符串（不显示贴纸） */
+export function weekStickerLabel(weeks?: number[]): '单周' | '双周' | '' {
+  const parity = getWeekParity(weeks);
+  if (parity === 'odd') return '单周';
+  if (parity === 'even') return '双周';
+  return '';
+}
+
 /** 两门课的周次是否有重叠；未设置周次按“每周”处理 */
 export function weeksOverlap(a?: number[], b?: number[]): boolean {
   if (!a || !a.length || !b || !b.length) return true;

@@ -18,6 +18,8 @@ import com.getcapacitor.BridgeActivity;
  *   <li>{@link JwxtImportPlugin}：教务登录与课表拉取（网络/RSA，后台线程）。</li>
  *   <li>{@link ScheduleWidgetPlugin}：桌面小组件数据同步、系统一键添加小组件。</li>
  *   <li>{@link ShareTimetablePlugin}：调起系统分享面板发送课表分享码。</li>
+ *   <li>{@link QrScanPlugin}：相机扫描课表二维码（zxing-android-embedded）。</li>
+ *   <li>{@link ChaoxingPlugin}：学习通作业/考试只读同步（内置 WebView 登录）。</li>
  *   <li>{@link OpenExternalPlugin}：用系统浏览器打开更新 Release / APK 下载页。</li>
  * </ul>
  * 这些类都带 {@code @CapacitorPlugin}，由 Capacitor 的 consumer ProGuard 规则保留，
@@ -35,6 +37,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(JwxtImportPlugin.class);
         registerPlugin(ScheduleWidgetPlugin.class);
         registerPlugin(ShareTimetablePlugin.class);
+        registerPlugin(QrScanPlugin.class);
+        registerPlugin(ChaoxingPlugin.class);
         registerPlugin(OpenExternalPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);

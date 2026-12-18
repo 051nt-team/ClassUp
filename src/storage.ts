@@ -2,10 +2,16 @@ import type { Course } from './types';
 import { isHexColor, normalizeHexColor } from './colors';
 import { normalizeToMonday } from './semester';
 import { MAX_WEEK } from './weeks';
+import {
+  MAX_SPLASH_IMAGE_LENGTH,
+  isSplashStyle,
+} from './splash';
+import type { SplashStyle } from './splash';
 
 const STORAGE_KEY = 'classup.courses.v1';
 const SETTINGS_KEY = 'classup.settings.v1';
 const WALLPAPER_KEY = 'classup.wallpaper.v1';
+const SPLASH_KEY = 'classup.splash.v1';
 const MAX_WALLPAPER_LENGTH = 3_000_000;
 
 export type WallpaperFit = 'cover' | 'contain';
@@ -30,6 +36,10 @@ export interface AppSettings {
   wallpaperFocus?: WallpaperFocus;
   /** 壁纸淡化程度，0-60（百分比） */
   wallpaperVeil?: number;
+  /** 是否在冷启动时显示开屏页 */
+  splashEnabled?: boolean;
+  /** 开屏页样式 */
+  splashStyle?: SplashStyle;
 }
 
 function isCourse(value: unknown): value is Course {
@@ -123,6 +133,12 @@ export function loadSettings(): AppSettings {
         Math.max(0, Math.round(source.wallpaperVeil)),
       );
     }
+    if (typeof source.splashEnabled === 'boolean') {
+      settings.splashEnabled = source.splashEnabled;
+    }
+    if (isSplashStyle(source.splashStyle)) {
+      settings.splashStyle = source.splashStyle;
+    }
     return settings;
   } catch {
     return {};
@@ -164,6 +180,41 @@ export function saveWallpaper(dataUrl: string | undefined): boolean {
       return false;
     }
     localStorage.setItem(WALLPAPER_KEY, dataUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadSplashImage(): string | undefined {
+  try {
+    const raw = localStorage.getItem(SPLASH_KEY);
+    if (
+      raw &&
+      raw.startsWith('data:image/') &&
+      raw.length <= MAX_SPLASH_IMAGE_LENGTH
+    ) {
+      return raw;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveSplashImage(dataUrl: string | undefined): boolean {
+  try {
+    if (!dataUrl) {
+      localStorage.removeItem(SPLASH_KEY);
+      return true;
+    }
+    if (
+      !dataUrl.startsWith('data:image/') ||
+      dataUrl.length > MAX_SPLASH_IMAGE_LENGTH
+    ) {
+      return false;
+    }
+    localStorage.setItem(SPLASH_KEY, dataUrl);
     return true;
   } catch {
     return false;

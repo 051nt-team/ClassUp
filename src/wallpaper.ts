@@ -4,6 +4,13 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const QUALITY_STEPS = [0.9, 0.82, 0.74, 0.66, 0.58, 0.5];
 const SCALE_STEPS = 4;
 
+export interface CompressImageOptions {
+  /** 最长边像素上限；不传时沿用壁纸的 2560px */
+  maxSide?: number;
+  /** 压缩后 data URL 的最大长度；不传时沿用壁纸的 1.8M */
+  maxDataUrlLength?: number;
+}
+
 let webpEncoding: boolean | undefined;
 
 function supportsWebpEncoding(): boolean {
@@ -34,7 +41,12 @@ function loadImage(src: string): Promise<HTMLImageElement> {
  * 优先使用 WebP（在相近体积下保留更多细节），不支持时退回 JPEG。
  * 只在本机处理，不会上传。
  */
-export async function compressImageFile(file: File): Promise<string> {
+export async function compressImageFile(
+  file: File,
+  options: CompressImageOptions = {},
+): Promise<string> {
+  const maxSide = options.maxSide ?? MAX_SIDE;
+  const maxDataUrlLength = options.maxDataUrlLength ?? MAX_DATA_URL_LENGTH;
   if (file.type && !file.type.startsWith('image/')) {
     throw new Error('请选择图片文件');
   }
@@ -53,7 +65,7 @@ export async function compressImageFile(file: File): Promise<string> {
     const context = canvas.getContext('2d');
     if (!context) throw new Error('当前设备无法处理图片');
 
-    let scale = Math.min(1, MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
+    let scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
     const mime = supportsWebpEncoding() ? 'image/webp' : 'image/jpeg';
     for (let attempt = 0; attempt < SCALE_STEPS; attempt += 1) {
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
@@ -66,7 +78,7 @@ export async function compressImageFile(file: File): Promise<string> {
 
       for (const quality of QUALITY_STEPS) {
         const dataUrl = canvas.toDataURL(mime, quality);
-        if (dataUrl.length <= MAX_DATA_URL_LENGTH) return dataUrl;
+        if (dataUrl.length <= maxDataUrlLength) return dataUrl;
       }
       scale *= 0.72;
     }
