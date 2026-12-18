@@ -1,2 +1,6 @@
+@echo off
+setlocal
+cd /d "%~dp0"
 chcp 65001>nul
-android\gradlew.bat -p android assembleDebug
+call android\gradlew.bat -p android assembleDebug
+exit /b %ERRORLEVEL%
