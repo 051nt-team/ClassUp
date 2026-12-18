@@ -110,7 +110,9 @@ import {
   setIslandEnabled,
   setReminderEnabled,
   shouldPromptHud,
+  syncHudReminderCapsules as syncHudReminderCapsulesNative,
   syncHudSchedule,
+  testHudCapsule as testHudCapsuleNative,
 } from './hud';
 import type { HudStatus } from './hud';
 import {
@@ -149,6 +151,17 @@ const JwxtImport = registerPlugin<JwxtImportPlugin>('JwxtImport');
 const isNativePlatform = Capacitor.isNativePlatform();
 const repoUrl = 'https://github.com/051nt-team/ClassUp';
 const repoLinkTarget = isNativePlatform ? undefined : '_blank';
+const contributors = [
+  { name: 'Tookiiiii', url: 'https://github.com/Tookiiiii' },
+  { name: 'LHM1024', url: 'https://github.com/LHM1024' },
+];
+async function openContributor(url: string) {
+  try {
+    await openExternalUrl(url);
+  } catch (err) {
+    showToast(errorText(err) || '无法打开链接，请稍后重试');
+  }
+}
 const authorLine = typeof packageInfo.author === 'string' ? packageInfo.author : '';
 const authorEmail = /<([^>]+)>/.exec(authorLine)?.[1] ?? '';
 const authorName = authorLine.replace(/<[^>]+>/, '').trim() || 'suiya111';
@@ -1372,6 +1385,8 @@ const hudStatus = ref<HudStatus>(createDefaultHudStatus());
 const hudBusy = ref(false);
 const hudError = ref('');
 let hudPromptTimer: number | undefined;
+// HUD 首次询问检查待执行：检查完成前也算启动弹层进行中，避免待弹更新抢先出现
+let hudPromptCheckPending = false;
 let guideAutoPending = false;
 /** 与 HUD 提示文案保持一致：上课前 30 分钟开始显示胶囊/课前悬浮提醒 */
 const HUD_LEAD_MINUTES = 30;
@@ -1499,9 +1514,11 @@ async function refreshHudStatus() {
 }
 
 function scheduleHudPromptCheck(delay = 500) {
-  if (!isNativePlatform) return;
   if (hudPromptTimer) window.clearTimeout(hudPromptTimer);
+  // 非原生也调度：checkHudPrompt 会直接走 finally flush 待弹更新
+  hudPromptCheckPending = true;
   hudPromptTimer = window.setTimeout(() => {
+    hudPromptTimer = undefined;
     void checkHudPrompt();
   }, delay);
 }
@@ -1509,24 +1526,41 @@ function scheduleHudPromptCheck(delay = 500) {
 /**
  * 首次询问「是否启用灵动岛」：必须等开屏页和首次使用指导都关闭后再弹，
  * 并且只在原生记录 prompted=false 时弹一次；用户在弹层里点过任一按钮后不再主动询问。
+ * 无论是否弹出询问，最终都尝试 flush 待弹更新；若弹出了询问，则等 skip/enable 关闭后再 flush。
  */
 async function checkHudPrompt() {
-  if (
-    !isNativePlatform ||
-    showSplash.value ||
-    showGuide.value ||
-    guideAutoPending ||
-    showHudPrompt.value
-  ) {
-    return;
-  }
-  await refreshHudStatus();
-  if (showSplash.value || showGuide.value || showHudPrompt.value) return;
-  // 用户已经在设置里手动启用任意一项时，不再用首次询问打扰（同时视为已询问）
-  if (hudStatus.value.islandEnabled || hudStatus.value.reminderEnabled) return;
-  if (shouldPromptHud(hudStatus.value)) {
-    hudPromptError.value = '';
-    showHudPrompt.value = true;
+  try {
+    if (!isNativePlatform) return;
+    if (
+      showSplash.value ||
+      showGuide.value ||
+      guideAutoPending ||
+      showHudPrompt.value
+    ) {
+      return;
+    }
+    await refreshHudStatus();
+    // 已有更新弹窗时先不抢，等 closeUpdateModal 重新调度 HUD 询问
+    if (
+      showSplash.value ||
+      showGuide.value ||
+      guideAutoPending ||
+      showHudPrompt.value ||
+      showUpdate.value
+    ) {
+      return;
+    }
+    // 用户已经在设置里手动启用任意一项时，不再用首次询问打扰（同时视为已询问）
+    if (hudStatus.value.islandEnabled || hudStatus.value.reminderEnabled) return;
+    if (shouldPromptHud(hudStatus.value)) {
+      hudPromptError.value = '';
+      showHudPrompt.value = true;
+      return;
+    }
+  } finally {
+    // 先清 pending 再 flush：若 showHudPrompt 为 true，flushPendingAutoUpdate 会因启动弹层仍活跃而不抢弹更新
+    hudPromptCheckPending = false;
+    flushPendingAutoUpdate();
   }
 }
 
@@ -1536,8 +1570,8 @@ function onGuideClosed() {
     window.clearTimeout(guideTimer);
     guideTimer = undefined;
   }
+  // 不直接 flush：由 checkHudPrompt 决定先弹 HUD 询问还是 flush 待弹更新
   scheduleHudPromptCheck(350);
-  flushPendingAutoUpdate();
 }
 
 async function enableHudFromPrompt(mode: 'system' | 'custom' = 'system') {
@@ -1590,6 +1624,8 @@ async function enableHudFromPrompt(mode: 'system' | 'custom' = 'system') {
     showHudPrompt.value = true;
   } finally {
     hudPromptBusy.value = false;
+    // 开启流程结束（成功或失败）后再 flush 待弹更新；失败/权限未授予时 showHudPrompt 仍为 true，不会抢弹
+    flushPendingAutoUpdate();
   }
 }
 
@@ -1766,6 +1802,142 @@ async function toggleHudReminder() {
   }
 }
 
+/** 记录「测试胶囊」失败：写入可见错误并落诊断（不抛出，避免打断 HUD 其他流程）。 */
+function failHudCapsuleTest(
+  message: string,
+  extra?: Record<string, string | number | boolean>,
+) {
+  hudError.value = message;
+  logDiagnostics('hud', 'error', message, {
+    code: 'hud-capsule-test-failed',
+    ...(extra ? { extra } : {}),
+  });
+}
+
+/**
+ * 「测试胶囊」：按当前胶囊样式触发一条示例提醒，用于确认权限是否完整。
+ * - system：先申请通知权限，再调原生发系统胶囊/常驻通知（约 15 秒）；
+ * - custom：调原生弹自定义悬浮胶囊（约 12 秒）；缺悬浮窗权限时引导授权后重试。
+ */
+async function runHudCapsuleTest() {
+  if (hudBusy.value) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  const mode = hudStatus.value.islandMode;
+  const unsupportedSystemMessage =
+    '当前系统不支持系统实时胶囊（需要 Android 16+ 或厂商适配），无法发送测试胶囊；可切换到「自定义悬浮」后再测试。';
+  const notificationsMessage = '通知权限未开启，请在系统设置中允许 ClassUp 发送通知后再测试。';
+  const overlayMessage =
+    mode === 'custom'
+      ? '测试悬浮胶囊需要「显示在其他应用的上层」权限，授权后请再点一次「测试胶囊」。'
+      : '测试胶囊需要「显示在其他应用的上层」权限，授权后请再点一次「测试胶囊」。';
+  try {
+    if (mode === 'system') {
+      if (!hudStatus.value.liveUpdateSupported) {
+        failHudCapsuleTest(unsupportedSystemMessage, { mode, reason: 'unsupported' });
+        return;
+      }
+      try {
+        await prepareNotificationPermission();
+      } catch (err) {
+        failHudCapsuleTest(errorText(err) || notificationsMessage, {
+          mode,
+          reason: 'notifications_disabled',
+        });
+        return;
+      }
+      const result = await testHudCapsuleNative('system');
+      if (result.shown) {
+        if (result.promotedAllowed) {
+          showToast(
+            result.mode === 'custom'
+              ? '已弹出测试悬浮胶囊，约 12 秒后消失'
+              : '已发送测试胶囊，约 15 秒后消失；请留意屏幕顶部',
+          );
+        } else {
+          // 未允许「实时更新」时系统可能只显示普通通知，不会显示为系统胶囊。
+          const message =
+            '测试胶囊已发送（约 15 秒），但系统未允许本应用的「实时更新」，可能只显示普通通知；请点「系统实时更新设置」允许实时更新后再试。';
+          hudError.value = message;
+          showToast('已发送测试胶囊（约 15 秒），但系统未允许实时更新');
+          logDiagnostics('hud', 'error', message, {
+            code: 'hud-capsule-test-failed',
+            extra: { mode, reason: 'promoted_not_allowed' },
+          });
+        }
+        return;
+      }
+      if (result.reason === 'notifications_disabled' || !result.notificationsEnabled) {
+        failHudCapsuleTest(notificationsMessage, { mode, reason: 'notifications_disabled' });
+      } else if (result.reason === 'unsupported' || !result.liveUpdateSupported) {
+        failHudCapsuleTest(unsupportedSystemMessage, { mode, reason: 'unsupported' });
+      } else if (
+        result.reason === 'promoted_not_allowed' ||
+        result.reason === 'not_promoted' ||
+        !result.promotedAllowed
+      ) {
+        failHudCapsuleTest(
+          '系统未允许本应用的「实时更新」，无法显示系统胶囊；请点「系统实时更新设置」允许实时更新后再试。',
+          { mode, reason: 'promoted_not_allowed' },
+        );
+      } else if (result.needsOverlayPermission || result.reason === 'no_overlay_permission') {
+        await openOverlayPermissionFlow();
+        failHudCapsuleTest(hudError.value || overlayMessage, {
+          mode,
+          reason: 'needs_overlay_permission',
+        });
+      } else {
+        failHudCapsuleTest('测试胶囊未能显示，请检查通知权限与系统实时更新设置后重试。', {
+          mode,
+          reason: result.reason || 'not_shown',
+        });
+      }
+      return;
+    }
+
+    const result = await testHudCapsuleNative('custom');
+    if (result.needsOverlayPermission || result.reason === 'no_overlay_permission') {
+      await openOverlayPermissionFlow();
+      failHudCapsuleTest(hudError.value || overlayMessage, {
+        mode,
+        reason: 'needs_overlay_permission',
+      });
+      return;
+    }
+    if (result.reason === 'unsupported') {
+      failHudCapsuleTest('当前设备不支持自定义悬浮胶囊，无法发送测试胶囊。', {
+        mode,
+        reason: 'unsupported',
+      });
+      return;
+    }
+    if (result.reason === 'notifications_disabled') {
+      failHudCapsuleTest(notificationsMessage, { mode, reason: 'notifications_disabled' });
+      return;
+    }
+    if (result.shown) {
+      showToast(
+        result.mode === 'system'
+          ? '已发送测试胶囊，约 15 秒后消失；请留意屏幕顶部'
+          : '已弹出测试悬浮胶囊，约 12 秒后消失',
+      );
+      return;
+    }
+    if (!result.notificationsEnabled) {
+      failHudCapsuleTest(notificationsMessage, { mode, reason: 'notifications_disabled' });
+      return;
+    }
+    failHudCapsuleTest('测试悬浮胶囊未能显示，请确认已授予悬浮窗权限后重试。', {
+      mode,
+      reason: result.reason || 'not_shown',
+    });
+  } catch (err) {
+    failHudCapsuleTest(errorText(err) || '测试胶囊失败，请稍后重试', { mode });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
 // ---------- 新版本摘要通知：原生后台检查 GitHub Release ----------
 
 let lastManualCheckedAt = 0;
@@ -1775,7 +1947,13 @@ let lastForcedBgAt = 0;
 let pendingAutoUpdateModal = false;
 
 function isStartupModalActive(): boolean {
-  return showSplash.value || showGuide.value || guideAutoPending || showHudPrompt.value;
+  return (
+    showSplash.value ||
+    showGuide.value ||
+    guideAutoPending ||
+    showHudPrompt.value ||
+    hudPromptCheckPending
+  );
 }
 
 function flushPendingAutoUpdate() {
@@ -2254,6 +2432,29 @@ const sortedReminders = computed(() => {
   );
 });
 
+/**
+ * 把时间提醒列表同步给原生：到点时仍由系统通知提醒，同时若已开启胶囊/悬浮提醒，
+ * 原生会在系统胶囊或悬浮卡片中一并展示。
+ * 仅原生调用；失败只记诊断，不影响本地提醒与系统通知。
+ */
+async function syncRemindersToHudCapsules() {
+  if (!isNativePlatform) return;
+  try {
+    await syncHudReminderCapsulesNative(
+      reminders.value.map((r) => ({
+        id: r.id,
+        title: r.title,
+        datetime: r.datetime,
+        repeat: r.repeat,
+      })),
+    );
+  } catch (err) {
+    logDiagnostics('hud', 'warn', errorText(err) || '同步时间提醒胶囊失败', {
+      code: 'hud-reminder-capsule-sync-failed',
+    });
+  }
+}
+
 function openReminders() {
   reminderError.value = '';
   reminderNotice.value = '';
@@ -2347,6 +2548,7 @@ async function addReminder() {
       ? '已添加提醒，但精确闹钟权限未开启，触发时间可能延迟几分钟'
       : '已添加提醒';
     void migrateReminderSchedules(reminders.value);
+    void syncRemindersToHudCapsules();
   } catch (err) {
     reminderError.value = errorText(err) || '添加提醒失败';
   } finally {
@@ -2357,6 +2559,7 @@ async function addReminder() {
 async function removeReminder(reminder: Reminder) {
   reminders.value = reminders.value.filter((r) => r.id !== reminder.id);
   await cancelReminderNotification(reminder.notificationId);
+  void syncRemindersToHudCapsules();
 }
 
 // ---------- 检查更新 ----------
@@ -2371,7 +2574,7 @@ async function runUpdateCheck(
   const nativeStatus = updateNotifyStatus.value;
   // GitHub 未认证 API 按 IP 限流（约 60 次/小时）。三重限流：
   // 1) 被 403/429 后按 Retry-After / X-RateLimit-Reset 退避（JS 缓存与原生状态取较晚者）；
-  // 2) 手动检查 5 分钟内不重复请求（JS 与原生后台检查共享最近检查时间）；
+  // 2) 手动检查 5 分钟冷却（JS 缓存 + 原生 lastCheckAt 共享，重启后仍生效）；
   // 3) 自动检查 24 小时一次，且原生后台 24 小时内检查过时不再重复请求。
   const backoffUntil = Math.max(
     cache.rateLimitedUntil ?? 0,
@@ -2385,20 +2588,25 @@ async function runUpdateCheck(
     }
     return;
   }
-  if (
-    source === 'manual' &&
-    !options.force &&
-    lastManualCheckedAt > 0 &&
-    now >= lastManualCheckedAt &&
-    now - lastManualCheckedAt < MANUAL_CHECK_COOLDOWN_MS
-  ) {
-    const seconds = Math.max(
-      1,
-      Math.ceil((MANUAL_CHECK_COOLDOWN_MS - (now - lastManualCheckedAt)) / 1000),
+  if (source === 'manual' && !options.force) {
+    // 取最近一次手动检查、JS 缓存检查、原生后台检查时间，重启后仍生效；
+    // 忽略未来时间戳（时钟回拨），避免冷却被永久锁死。
+    const cacheCheckedAt = cache.lastCheckedAt ?? 0;
+    const nativeCheckedAt = nativeStatus.lastCheckAt ?? 0;
+    const lastAnyCheckAt = Math.max(
+      lastManualCheckedAt > 0 && lastManualCheckedAt <= now ? lastManualCheckedAt : 0,
+      cacheCheckedAt > 0 && cacheCheckedAt <= now ? cacheCheckedAt : 0,
+      nativeCheckedAt > 0 && nativeCheckedAt <= now ? nativeCheckedAt : 0,
     );
-    updateStatusFailed.value = false;
-    updateStatusText.value = `检查过于频繁，请 ${seconds} 秒后再试`;
-    return;
+    if (lastAnyCheckAt > 0 && now - lastAnyCheckAt < MANUAL_CHECK_COOLDOWN_MS) {
+      const seconds = Math.max(
+        1,
+        Math.ceil((MANUAL_CHECK_COOLDOWN_MS - (now - lastAnyCheckAt)) / 1000),
+      );
+      updateStatusFailed.value = false;
+      updateStatusText.value = `检查过于频繁，请 ${seconds} 秒后再试`;
+      return;
+    }
   }
   if (source === 'auto' && !options.force) {
     if (!shouldAutoCheck(cache, now)) return;
@@ -2455,9 +2663,13 @@ async function runUpdateCheck(
     // 自动检查失败保持静默；手动检查展示原因；纯网络失败不锁死手动 5 分钟冷却
     const rateLimited = err instanceof UpdateRateLimitError;
     if (source === 'auto' || rateLimited) {
+      const failedAt = Date.now();
+      // 自动检查失败只记 lastAttemptAt 用于 24h 自动节流，不写 lastCheckedAt，
+      // 否则会占用手动 5 分钟冷却；被限流时两者都写，退避与冷却共同生效。
       saveUpdateCache({
         ...cache,
-        lastCheckedAt: Date.now(),
+        ...(source === 'auto' ? { lastAttemptAt: failedAt } : {}),
+        ...(source === 'manual' && rateLimited ? { lastCheckedAt: failedAt } : {}),
         ...(rateLimited ? { rateLimitedUntil: err.retryAt } : {}),
       });
     }
@@ -2512,6 +2724,8 @@ function closeUpdateModal() {
   }
   showUpdate.value = false;
   updateOpenError.value = '';
+  // 更新弹窗关闭后继续执行可能被它挡住的 HUD 首次询问（非原生/已询问会自动空跑）
+  scheduleHudPromptCheck(250);
 }
 
 async function openUpdateLink(url: string | null | undefined) {
@@ -2902,6 +3116,7 @@ function refreshOnForeground(fromHidden: boolean) {
   autoCheckForUpdates();
   void refreshWidgetPrecisionStatus();
   void refreshHudStatus();
+  void syncRemindersToHudCapsules();
 }
 
 let guideTimer: number | undefined;
@@ -2917,6 +3132,8 @@ function scheduleFirstRunGuide() {
     guideTimer = undefined;
     if (showGuide.value || !shouldAutoShowGuide()) {
       guideAutoPending = false;
+      // 自动指导不再展示（或已被手动打开）时补一次 HUD 检查，避免待弹更新永远不 flush
+      scheduleHudPromptCheck(350);
       return;
     }
     showGuide.value = true;
@@ -2959,10 +3176,11 @@ watch(showSplash, (visible) => {
   if (visible) return;
   if (dismissingSplashPreview) {
     dismissingSplashPreview = false;
+    flushPendingAutoUpdate();
     return;
   }
+  // 只调度检查，由 checkHudPrompt 决定先弹 HUD 询问还是 flush 待弹更新
   scheduleHudPromptCheck(500);
-  flushPendingAutoUpdate();
 });
 
 let removeUpdateTapListener: (() => void) | null = null;
@@ -2976,10 +3194,14 @@ onMounted(() => {
     autoCheckForUpdates();
   }, 1500);
   guideAutoPending = shouldAutoShowGuide();
+  // 没有自动指导时立刻把 HUD 询问标记为待执行，让启动自动检查发现的更新先挂起，
+  // 保证 Splash → Guide → HUD 首次询问 → 更新弹窗严格串行
+  if (!guideAutoPending) scheduleHudPromptCheck(900);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleWindowFocus);
   document.addEventListener('keydown', onDockMenuKeydown);
   void migrateReminderSchedules(reminders.value);
+  void syncRemindersToHudCapsules();
   scheduleFirstRunGuide();
   void refreshHudStatus();
   void addUpdateNotificationTapListener((status) => {
@@ -2988,9 +3210,7 @@ onMounted(() => {
   }).then((unlisten) => {
     removeUpdateTapListener = unlisten;
   });
-  void initializeUpdateNotify().then(() => {
-    if (!guideAutoPending) scheduleHudPromptCheck(900);
-  });
+  void initializeUpdateNotify();
 });
 
 onBeforeUnmount(() => {
@@ -3004,6 +3224,7 @@ onBeforeUnmount(() => {
   if (autoUpdateTimer) window.clearTimeout(autoUpdateTimer);
   if (guideTimer) window.clearTimeout(guideTimer);
   if (hudPromptTimer) window.clearTimeout(hudPromptTimer);
+  hudPromptCheckPending = false;
   clearSplashTimer();
   removeUpdateTapListener?.();
   removeUpdateTapListener = null;
@@ -4155,7 +4376,8 @@ onBeforeUnmount(() => {
               <strong>启用实时胶囊</strong>
               <p class="hint">
                 上课期间和课前 30 分钟展示当前/下一节课与剩余时间；系统胶囊由系统/厂商决定样式，
-                自定义胶囊可点击展开课程详情。
+                自定义胶囊可点击展开课程详情。时间提醒到点仍会发送系统通知，若已开启胶囊/悬浮提醒，
+                也会显示系统胶囊或悬浮卡片。
               </p>
             </div>
             <button
@@ -4176,7 +4398,7 @@ onBeforeUnmount(() => {
               <strong>课前悬浮提醒</strong>
               <p class="hint">
                 课程开始前 30 分钟弹出可拖动的悬浮卡片，可点「知道了」或「打开 App」；
-                自定义时间提醒仍由系统通知触发。
+                时间提醒到点仍会发送系统通知，同时若已开启胶囊/悬浮提醒，会显示系统胶囊或悬浮卡片。
               </p>
             </div>
             <button
@@ -4231,7 +4453,19 @@ onBeforeUnmount(() => {
               '课前悬浮提醒或自定义悬浮胶囊需要授予「显示在其他应用的上层」权限。'
             }}
           </p>
-          <div class="buttons">
+          <p class="hint">
+            「测试胶囊」会按当前样式发送示例：系统胶囊约 15 秒，自定义悬浮约 12 秒；
+            用于确认权限与系统实时更新设置是否生效。
+          </p>
+          <div class="buttons hud-buttons">
+            <button
+              type="button"
+              class="btn small"
+              :disabled="hudBusy"
+              @click="runHudCapsuleTest"
+            >
+              测试胶囊
+            </button>
             <button
               v-if="hudStatus.islandMode === 'system' && hudStatus.liveUpdateSupported"
               type="button"
@@ -4345,6 +4579,18 @@ onBeforeUnmount(() => {
               <span class="about-version">v{{ appVersion }}</span>
             </div>
             <p class="hint">作者：{{ authorName }}</p>
+            <p class="hint contributors">
+              重要贡献者：
+              <template v-for="(contributor, index) in contributors" :key="contributor.name">
+                <a
+                  class="contributor-link"
+                  :href="contributor.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  @click.prevent="openContributor(contributor.url)"
+                >{{ contributor.name }}</a><span v-if="index < contributors.length - 1">、</span>
+              </template>
+            </p>
             <p v-if="authorEmail" class="hint">邮箱：{{ authorEmail }}</p>
             <div class="about-links">
               <a
@@ -4497,7 +4743,10 @@ onBeforeUnmount(() => {
     <div v-if="showReminders" class="overlay" @click.self="closeReminders">
       <form class="editor" role="dialog" aria-modal="true" @submit.prevent="addReminder">
         <h2>时间提醒</h2>
-        <p class="note">自由添加提醒时间，到点由手机本地通知提醒你。</p>
+        <p class="note">
+          自由添加提醒时间，到点由手机本地通知提醒你；若已开启实时胶囊或悬浮提醒，
+          也会同步显示系统胶囊或悬浮卡片。
+        </p>
 
         <label class="field">
           <span>提醒内容</span>
@@ -4558,7 +4807,10 @@ onBeforeUnmount(() => {
         <p v-else class="hint">还没有提醒。</p>
 
         <p class="hint">
-          需要允许通知权限；安卓手机如果未开启“闹钟和提醒”权限，提醒可能延迟几分钟。真正的“灵动岛”效果依赖手机厂商支持，普通通知无法保证在所有机型上显示为灵动岛。
+          需要允许通知权限；安卓手机如果未开启“闹钟和提醒”权限，提醒可能延迟几分钟。
+          时间提醒到点仍会发送系统通知；若已开启胶囊/悬浮提醒，也会显示系统胶囊或悬浮卡片
+          （系统胶囊/灵动岛样式依赖系统与厂商支持）。可在外观 →「实时胶囊与悬浮提醒」中
+          点「测试胶囊」发送约 15 秒示例验证。
         </p>
       </form>
     </div>
@@ -6087,6 +6339,20 @@ onBeforeUnmount(() => {
   opacity: 0.75;
 }
 
+.contributors {
+  margin-top: 0;
+}
+
+.contributor-link {
+  color: var(--brand);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.contributor-link:active {
+  opacity: 0.75;
+}
+
 .about-notify {
   display: flex;
   flex-direction: column;
@@ -6245,6 +6511,10 @@ onBeforeUnmount(() => {
 
 .hud-mode-btn:disabled {
   opacity: 0.55;
+}
+
+.hud-buttons {
+  flex-wrap: wrap;
 }
 
 .setting-copy {

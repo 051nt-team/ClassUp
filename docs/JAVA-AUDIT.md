@@ -19,9 +19,10 @@
 | `ChaoxingPlugin.java` | 学习通只读同步：登录态、课程/作业/考试抓取、打开任务页 | 1.3 新增 |
 | `ChaoxingLoginActivity.java` / `ChaoxingTaskActivity.java` | 内置 WebView 学习通登录页 / 带登录态任务原页 | 1.3 新增 |
 | `ChaoxingSession.java` / `ChaoxingParser.java` | 学习通会话/Cookie 存储、课程/作业/考试 HTML 解析 | 1.3 新增 |
-| `OverlayPlugin.java` | 实时胶囊/悬浮提醒开关、系统胶囊/自定义模式、授权跳转、课表同步、状态查询 | 1.4 新增 |
-| `OverlayService.java` | 前台服务：系统实时胶囊通知（Live Updates 尝试）与自定义悬浮胶囊/课前提醒卡片 | 1.4 新增 |
+| `OverlayPlugin.java` | 实时胶囊/悬浮提醒开关、系统胶囊/自定义模式、授权跳转、课表同步、状态查询；1.4.1 增加提醒胶囊同步与测试胶囊接口 | 1.4 新增，1.4.1 扩展 |
+| `OverlayService.java` | 前台服务：系统实时胶囊通知（Live Updates 尝试）与自定义悬浮胶囊/课前提醒卡片；1.4.1 增加约 15 秒自动消失的临时提醒胶囊通知 | 1.4 新增，1.4.1 扩展 |
 | `OverlayScheduler.java` | 时间模型、AlarmManager 排程、模式/权限判定、系统广播接收器（嵌套 `SystemReceiver`） | 1.4 新增 |
+| `ReminderCapsuleScheduler.java` | 时间提醒胶囊排程：独立 SharedPreferences 保存提醒事件、一次性/每天/每周下一次触发计算、AlarmManager 精确/降级排程、到点分发、嵌套 `Receiver` 开机/时间变化对账 | 1.4.1 新增 |
 | `UpdateNotifyPlugin.java` | 新版本后台检查的配置/状态/立即检查/通知设置桥 | 1.4 新增 |
 | `UpdateNotifyScheduler.java` | GitHub Release 检查、摘要提取、系统通知、AlarmManager 排程、状态存储 | 1.4 新增 |
 | `UpdateNotifyReceiver.java` | 后台检查广播/开机/改时间/覆盖安装接收器 | 1.4 新增 |
@@ -47,13 +48,14 @@
   通过独立 Activity 的 WebView 完成，主线程只负责启动和接收结果；WebView 的 Cookie 由
   `CookieManager` 管理，不把密码写入磁盘或日志。
 - `ChaoxingParser` 为纯解析代码，可离线单测；解析器不在主线程执行网络请求。
-- `OverlayPlugin` 只做偏好保存/启动服务/读状态，不直接操作 View；`OverlayService` 的 WindowManager、Handler tick、卡片超时都在主线程，静态运行标志用 `volatile`；`OverlayScheduler` 的纯时间模型可 JVM 单测。系统胶囊模式（`islandMode=system`）不需要悬浮窗权限；自定义悬浮胶囊/课前提醒需要 `SYSTEM_ALERT_WINDOW`，`canRun()` 按模式判定。
+- `OverlayPlugin` 只做偏好保存/启动服务/读状态/同步提醒排程/触发测试，不直接操作 View；`OverlayService` 的 WindowManager、Handler tick、卡片超时、临时提醒通知的延时取消都在主线程，静态运行标志用 `volatile`；`OverlayScheduler` 的纯时间模型可 JVM 单测。系统胶囊模式（`islandMode=system`）不需要悬浮窗权限；自定义悬浮胶囊/课前提醒需要 `SYSTEM_ALERT_WINDOW`，`canRun()` 按模式判定。
+- `ReminderCapsuleScheduler`：提醒事件保存在独立 SharedPreferences，AlarmManager/PendingIntent 调用线程安全；下一次触发时间计算为纯函数（可用 JVM 单测）；到点与开机/时间变化由 `ReminderCapsuleScheduler$Receiver` 在 `onReceive` 内处理，只做 prefs 读写、时间计算、AlarmManager 重排与一次通知/卡片分发，不发起网络请求；悬浮卡片复用 `OverlayService.showReminder` 的队列与主线程窗口逻辑。临时胶囊通知由 `NotificationManager` 发出，约 15 秒延时取消由主线程 Handler 执行。
 - `UpdateNotifyPlugin.checkNow` 与 `UpdateNotifyReceiver` 都在后台线程执行 GitHub HTTP（Receiver 用 `goAsync()` + 线程，约 10 秒广播窗口内完成），失败只写状态、不崩溃；`UpdateNotifyScheduler` 的解析/摘要/版本比较为纯函数。
 
 ## 权限与安全边界
 
-- Manifest 权限：`INTERNET`、`CAMERA`（扫码）、`RECEIVE_BOOT_COMPLETED`（小组件/HUD/更新检查重排）、
-  `SCHEDULE_EXACT_ALARM`（高精度小组件刷新，默认未授予、可自动降级）、`POST_NOTIFICATIONS`（通知）、
+- Manifest 权限：`INTERNET`、`CAMERA`（扫码）、`RECEIVE_BOOT_COMPLETED`（小组件/HUD/更新检查/提醒胶囊重排）、
+  `SCHEDULE_EXACT_ALARM`（高精度小组件刷新与提醒胶囊精确触发，默认未授予、可自动降级为不精确排程）、`POST_NOTIFICATIONS`（通知）、
 `SYSTEM_ALERT_WINDOW`（仅自定义悬浮胶囊/课前悬浮提醒）、`FOREGROUND_SERVICE` /
 `FOREGROUND_SERVICE_SPECIAL_USE`（实时胶囊/悬浮提醒前台服务）；无存储、位置、安装包、无障碍、通知监听等权限。
 - `OpenExternalPlugin` 只打开 http/https；JS 侧白名单仅允许 GitHub 页面和固定蓝奏云备用地址，
@@ -67,7 +69,8 @@
   `.chaoxing.com` 会话；Cookie 存 app-private 加密/私有存储，不写日志；只读抓取本人课程、作业、
   考试，不提供刷课、刷题、自动答题、自动提交、考试解锁；请求限制课程数和频率，接口异常给中文
   提示并按课程 warnings 隔离。
-- `OverlayService` 只读取本机 SharedPreferences 的今日课程（由前端写入）与提醒开关，不联网；系统胶囊走独立的 `classup_live` 通知渠道（DEFAULT 重要性、静默），通过 `ProgressStyle`、短关键文案与 `setRequestPromotedOngoing(true)` 请求系统 Live Updates（Android 16+，反射调用，失败退化为普通常驻通知）；自定义悬浮胶囊使用 `TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE`，窗口贴合内容避免遮挡/拦截下方点击；`exported="false"` 的 Receiver 只接收系统受保护广播或显式 PendingIntent；两个开关都关闭或所需权限缺失时立即 `stopSelf` 并取消闹钟。
+- `OverlayService` 只读取本机 SharedPreferences 的今日课程（由前端写入）、提醒开关与提醒事件，不联网；系统胶囊走独立的 `classup_live` 通知渠道（DEFAULT 重要性、静默），通过 `ProgressStyle`、短关键文案与 `setRequestPromotedOngoing(true)` 请求系统 Live Updates（Android 16+，反射调用，失败退化为普通常驻通知）；自定义悬浮胶囊使用 `TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE`，窗口贴合内容避免遮挡/拦截下方点击；`exported="false"` 的 Receiver 只接收系统受保护广播或显式 PendingIntent；两个开关都关闭或所需权限缺失时立即 `stopSelf` 并取消闹钟。1.4.1 的临时提醒胶囊使用独立通知 ID `HUD3`（`0x48554433` / `1213547571`，不复用课程常驻 `HUD1` `0x48554431` / `1213547569` 与前台服务通知），同走 `classup_live` 渠道、`setOngoing(true)`、`setAutoCancel(true)`、`setRequestPromotedOngoing(true)` 与短关键文案反射（`shortCriticalText` 优先取「每日提醒 / 每周提醒 / 胶囊测试 / 时间提醒」，否则取标题前 7 字），约 15 秒自动取消；点击通知走 `ACTION_TRANSIENT_OPEN`（取消并打开显式 `MainActivity`），「知道了」走 `ACTION_TRANSIENT_DISMISS`（仅取消），两者由 `ReminderCapsuleScheduler$Receiver` 的显式 PendingIntent 处理。
+- `ReminderCapsuleScheduler` 使用独立 `classup_reminder_capsules` SharedPreferences（不与 `classup_hud`、`classup_schedule_widget`、`classup_update_notify`、`classup_chaoxing` 混用），只保存提醒的最小字段（id/title/datetime/repeat/nextAt）与排程诊断字段；整个列表只维护一个 AlarmManager 闹钟（最早 `nextAt`；固定 requestCode `0x52454D41` + `FLAG_UPDATE_CURRENT` 覆盖，不叠加），精确闹钟权限复用 `WidgetRefreshScheduler.canScheduleExactAlarms`，未授权时降级为 `setAndAllowWhileIdle`。同步接口全量替换列表（同一 id 取第一条有效项），daily 从今天起算、weekly 从本周（含今天）起算，按本地时区计算且跨夏令时保持本地墙钟（与前端提示语义对齐）；空列表取消闹钟，非法/已过期一次性提醒跳过，默认最多 100 条；到点时先消费一次性/推进重复项并**先落盘再展示**（避免进程被杀后重放），随后按顺序判断：Android 16+ 且系统胶囊模式具备运行条件 → 发临时 `classup_live` 通知；否则已授予悬浮窗权限且自定义胶囊/课前提醒任一可运行 → `OverlayService.showReminder` 弹悬浮卡片；两者都不满足则跳过（不崩溃，系统本地通知仍由前端 LocalNotifications 负责）。`ReminderCapsuleScheduler$Receiver` 为 `exported="false"`，只监听 `BOOT_COMPLETED`/`MY_PACKAGE_REPLACED`/`TIME_SET`/`TIMEZONE_CHANGED`/`DATE_CHANGED` 等受保护广播与显式 PendingIntent（闹钟、临时胶囊的打开/知道了动作），不接收外部显式 Intent；到点只触发通知/悬浮卡片，不联网、不读取账号或课表正文之外的敏感数据。
 - `UpdateNotify*` 只访问 `https://api.github.com/repos/051nt-team/ClassUp/releases/latest`，设置 UA、超时 15s；不发送任何本机数据；通知摘要来自公开 Release 并去除 Markdown；Receiver `exported="false"`；同一版本只通知一次；失败不弹通知；不引入 FCM/后端。
 - 诊断日志（`src/diagnostics.ts`）纯前端 localStorage，写入前与生成报告时双重脱敏（Cookie/密码/token/query/长数字/邮箱），不记录任务正文与课表；只有用户点邮件/Issue/复制时才离开设备。邮件收件人与 GitHub 仓库在代码中固定；`external.ts` 只允许 `http(s)://` 与 `mailto:`，拒绝 `javascript:`/`file:`/`intent:` 等。
 - `JwxtImportPlugin`：账号密码只在单次调用的内存/后台线程中存在，不写入文件、SharedPreferences
@@ -125,11 +128,47 @@
     拉取完整更新说明。摘要来自 Release body，正文为空时显示版本号。限流：原生 `runCheck`
     强制最小 5 分钟间隔；403/429 按 `Retry-After`/`X-RateLimit-Reset` 写 `backoffUntil`
     （1 分钟–6 小时），排程与 `runCheck` 都遵守退避；`buildStatus` 暴露 `rateLimitedUntil`
-    供前端与 JS 缓存取较晚值。前端手动检查 5 分钟冷却、自动 24 小时且与原生 `lastCheckAt`
-    协调，避免重复请求 GitHub 未认证 60 次/小时额度。
+    供前端与 JS 缓存取较晚值。前端手动检查 5 分钟冷却以本地缓存 `lastCheckedAt` 为基础
+    （跨重启生效），并与 `buildStatus` 暴露的原生 `lastCheckAt` 取最近一次检查时间：
+    任一链路 5 分钟内成功检查过，手动检查只提示剩余秒数、不发起请求；自动检查失败只写
+    `lastAttemptAt` 用于 24 小时自动节流，不占用手动冷却；自动检查 24 小时且原生
+    24 小时内检查过时不再重复请求。前端启动弹层按 开屏 → 首次使用指导 → HUD 首次询问 →
+    更新弹窗 串行调度（`hudPromptCheckPending` + 待弹更新 flush），HUD 询问未结束前发现的
+    新版本只标记待弹、不直接叠加显示。以上避免重复请求 GitHub 未认证 60 次/小时额度。
 14. **使用指导/诊断反馈**：首次引导与日志纯前端实现，不新增原生崩溃收集/后台上传；这样
     隐私边界清晰、无额外服务端；代价是日志只覆盖 JS 可观测事件，原生崩溃堆栈需用户另附。
     反馈通过邮件客户端（`mailto:`）或 GitHub Issue 预填链接完成，不要求项目提供上传接口。
+15. **1.4.1 时间提醒胶囊（`ReminderCapsuleScheduler` + 临时通知 + 测试接口）**：时间提醒的**系统本地通知**
+    仍由前端 `@capacitor/local-notifications` 负责（保持 1.4.0 行为、通知栏留痕与跨机型兜底），原生只额外负责
+    「到点显示胶囊/悬浮卡片」；两套机制独立排程，所以同一提醒会出现**双通知**（系统通知 + 胶囊/悬浮），
+    触发时间可能有秒级差异，这是有意保留而非重复 bug。原生未直接复用 `OverlayScheduler` 的课程时间线，
+    而是用独立 SharedPreferences 保存「提醒事件」并由前端在启动、添加/删除提醒、回前台时全量同步：
+    好处是互不干扰（清空提醒不会动课程胶囊，改课表不会丢提醒排程），代价是 App 被强行停止或长期未打开时
+    原生列表可能过期，开机/时间变化只能重排「最后一次同步」的列表；未引入 WorkManager、数据库或后端。
+    到点分发按「系统胶囊优先、其次自定义悬浮卡片、都不满足则跳过」执行：系统胶囊路径要求 Android 16+、
+    通知可用且已开启系统胶囊模式（不要求悬浮窗权限），悬浮卡片路径要求悬浮窗权限且自定义胶囊/课前提醒开启；
+    系统通知始终保留，因此到点至少有一条通知。临时提醒通知使用**独立通知 ID** `HUD3`（`0x48554433`），与课程常驻通知
+    `HUD1`（`0x48554431`）、其 action/requestCode、更新通知 `UNOT`（`0x554E4F54`）以及 JS 本地通知
+    `1..1,000,000,000` 隔离，避免课程胶囊刷新/停止或更新通知覆盖提醒，也避免提醒取消时误删课程胶囊；
+    它复用 `classup_live` 渠道、`setOngoing(true)`、Live Updates 反射（`setRequestPromotedOngoing` / `setShortCriticalText`），
+    并通过 `setTimeoutAfter` + 主线程 Handler 双保险约 15 秒自动取消（1–60 秒夹取，token 递增防止旧定时器误删新通知）；
+    点击（`ACTION_TRANSIENT_OPEN`）与「知道了」（`ACTION_TRANSIENT_DISMISS`）走显式 PendingIntent 到
+    `ReminderCapsuleScheduler$Receiver`，前者取消并打开 App，后者仅取消。它**不启动前台服务**，直接
+    `NotificationManager.notify`，避免 Android 12–17 后台启动 FGS 限制，因此在开机/锁屏/后台到点时也能工作。
+    注意 `0x48554433` 同时是既有 `PENDING_OPEN_APP_REQUEST` 的数值，但通知 ID 与 PendingIntent requestCode
+    属于不同命名空间，不构成冲突（临时胶囊的 PendingIntent 使用 `0x48554435`/`0x48554436`）。
+    测试与真实提醒共用一个临时通知 ID，同一时刻只保留最新一条临时胶囊（悬浮卡片路径仍排队）。
+    `testCapsule` 的设计取舍：未传 `mode` 时按当前 `islandMode` 测试；系统模式测试**不要求实时胶囊开关或系统实时更新开关已打开**，
+    方便用户先验证系统/通知/推广权限（`promotedAllowed=false` 时仍提交通知并返回 `shown`，由前端提示可能只显示普通通知）；
+    系统 API < 36 返回 `reason="unsupported"`，通知总开关或 `classup_live` 渠道被关闭返回 `reason="notifications_disabled"`，
+    提交失败返回 `reason="notification_post_failed"`；自定义模式缺悬浮权限时返回 `needsOverlayPermission=true`
+    与 `reason="no_overlay_permission"` 而不是 reject，由前端走授权流程后重试，有权限时 `shown` 反映 `showReminder`
+    启动服务是否成功（失败 `reason="service_start_failed"`）；参数非法/异常返回 `reason="error"`，不崩溃。
+    返回值统一为 `{shown, mode, needsOverlayPermission, reason, promotedAllowed, liveUpdateSupported, notificationsEnabled}`。
+    注意：测试通过只说明系统/权限能力可用，不代表真实提醒一定显示（真实提醒还受开关/模式/系统限制）。
+    **模拟器（API 37）已验证**：临时通知的渠道/ID/`PROMOTED_ONGOING`/`shortCriticalText`/约 15 秒自动消失、点击打开 App 与「知道了」仅取消、到点消费一次性并推进 daily/weekly、自定义悬浮卡片约 12 秒、通知/悬浮权限撤销的负向分支、精确闹钟撤销后 `scheduled_mode=inexact` 仍排程。
+    **尚未真机验证**：厂商系统是否把 `PROMOTED_ONGOING` 通知显示为灵动岛/流体云、App 冷进程（被杀/划掉）到点唤醒、`BOOT_COMPLETED`/`TIME_SET`/`TIMEZONE_CHANGED` 等受保护广播实发自愈、API < 36 的 `unsupported` 分支、真机锁屏/Doze/OEM 省电下自定义卡片稳定性。
+    Android 14+ 撤销 `SCHEDULE_EXACT_ALARM` 时系统会杀 App 进程（logcat `Killing ... schedule_exact_alarm revoked`），属系统行为；本 Receiver 未监听 `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`，重新授权后需打开 App/下次同步才会切回精确排程，后续可补该 action。详见 `docs/RELEASE-1.4.1.md`「模拟器（API 37）验证记录」与 `.research/reminder-capsule/REPORT.md`。
 
 ## 审计建议
 
@@ -137,8 +176,12 @@
 - 检查 `OpenExternalPlugin`、`ShareTimetablePlugin`、`QrScanPlugin` 的 URL/Intent/FileProvider 边界；
 - 检查 `external.ts` 白名单（http/https/mailto）、诊断脱敏规则与反馈邮件/Issue 固定地址；
 - 检查 `OverlayService` 的前台服务类型/权限、无权限/无开关时是否停止、悬浮窗口是否遮挡点击；
+- 检查 `ReminderCapsuleScheduler` 是否只读写独立 SharedPreferences、对非法/过期/空列表/超上限提醒容错、重复提醒触发后重排下一次；检查 `ReminderCapsuleScheduler$Receiver` 是否 `exported="false"` 且只监听受保护广播；
+- 检查到点分发是否在无权限/开关关闭/系统不支持时安全跳过且不崩溃；确认「先落盘再展示」、单个闹钟覆盖旧排程、精确闹钟缺失降级；确认临时提醒胶囊使用独立通知 ID（`HUD3` = `0x48554433`），不覆盖课程常驻 `HUD1`/前台服务通知/更新通知 `UNOT`/JS 本地通知，且约 15 秒自动取消、点击或「知道了」可取消、不启动前台服务；
+- 检查 `OverlayPlugin.syncReminderCapsules` 是否全量替换且不抛异常、`testCapsule` 是否不改变开关且返回原因字段（`unsupported` / `notifications_disabled` / `notification_post_failed` / `no_overlay_permission` / `service_start_failed` / `error`）、缺悬浮权限时是否返回 `needsOverlayPermission` 而非崩溃；
+- 检查精确闹钟被撤销后的降级（`scheduled_mode=inexact`）与重授后的恢复路径；确认 `Receiver` 未监听 `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` 是有意取舍（重授后需打开 App/下次同步）；核对 `shortCriticalText` 取值优先级与 15 秒/12 秒展示时长；
 - 检查 `UpdateNotify` 是否只访问 api.github.com、是否只在版本严格更高且未通知过时发通知；
-- 检查 `UpdateNotify` / `update-core` 的限流与 403/429 退避（最小间隔、backoffUntil、rateLimitedUntil）；
+- 检查 `UpdateNotify` / `update-core` 的限流与 403/429 退避（最小间隔、backoffUntil、rateLimitedUntil；手动 5 分钟冷却跨重启并与原生 `lastCheckAt` 共享）；
 - 检查 `JwxtImportPlugin` 是否会把账号密码写入日志/磁盘（当前没有）；
 - 检查学习通 Cookie 的存储、日志和退出清理；确认没有写入账号密码、没有非只读的提交请求；
 - 检查小组件闹钟链是否会在无小组件/disable 时取消，高精度权限缺失时是否降级且无崩溃；

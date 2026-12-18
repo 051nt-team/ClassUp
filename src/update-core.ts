@@ -46,7 +46,13 @@ export interface UpdateCheckResult {
 }
 
 export interface UpdateCache {
+  /** 最近一次成功检查的时间（epoch 毫秒）；手动冷却与 24 小时自动节流都以它为准 */
   lastCheckedAt?: number;
+  /**
+   * 最近一次自动检查尝试的时间（epoch 毫秒，含失败）。仅用于避免自动检查失败后反复重试；
+   * 不参与手动冷却，所以断网/自动失败不会把用户的手动重试锁 5 分钟。
+   */
+  lastAttemptAt?: number;
   dismissedVersion?: string;
   /** 被 GitHub 限流后的退避截止时间（epoch 毫秒）；此之前不再发起自动/手动请求 */
   rateLimitedUntil?: number;
@@ -269,6 +275,13 @@ export function loadUpdateCache(): UpdateCache {
       cache.lastCheckedAt = source.lastCheckedAt;
     }
     if (
+      typeof source.lastAttemptAt === 'number' &&
+      Number.isFinite(source.lastAttemptAt) &&
+      source.lastAttemptAt > 0
+    ) {
+      cache.lastAttemptAt = source.lastAttemptAt;
+    }
+    if (
       typeof source.dismissedVersion === 'string' &&
       source.dismissedVersion
     ) {
@@ -299,9 +312,11 @@ export function saveUpdateCache(cache: UpdateCache): void {
 export function shouldAutoCheck(cache: UpdateCache, now = Date.now()): boolean {
   // 被 GitHub 限流期间不做任何自动检查；手动检查也会在 runUpdateCheck 中拦截
   if (cache.rateLimitedUntil && now < cache.rateLimitedUntil) return false;
+  // 失败尝试也计入自动节流，但手动冷却只看 lastCheckedAt / lastCheckAt（见 App.vue）
+  const last = Math.max(cache.lastCheckedAt ?? 0, cache.lastAttemptAt ?? 0);
   return (
-    !cache.lastCheckedAt ||
-    now < cache.lastCheckedAt ||
-    now - cache.lastCheckedAt >= AUTO_CHECK_INTERVAL_MS
+    last <= 0 ||
+    now < last ||
+    now - last >= AUTO_CHECK_INTERVAL_MS
   );
 }

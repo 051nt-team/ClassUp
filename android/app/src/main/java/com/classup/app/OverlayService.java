@@ -100,6 +100,29 @@ public class OverlayService extends Service {
     private static final int NOTIFICATION_ID = 0x48554431; // "HUD1"
     private static final int NOTIFICATION_ACTION_REQUEST = 0x48554432;
     private static final int PENDING_OPEN_APP_REQUEST = 0x48554433;
+    /**
+     * 临时提醒胶囊通知 id（独立于 FGS/课程胶囊的 {@link #NOTIFICATION_ID}）：
+     * 时间提醒到点或「测试胶囊」时短暂发布，绝不覆盖课程实时胶囊与前台服务通知。
+     */
+    static final int TRANSIENT_NOTIFICATION_ID = 0x48554433; // "HUD3"
+    private static final int TRANSIENT_OPEN_REQUEST = 0x48554435;
+    private static final int TRANSIENT_DISMISS_REQUEST = 0x48554436;
+
+    /** 临时提醒胶囊的默认展示时长（约 15 秒，由 setTimeoutAfter + Handler 双保险自动取消）。 */
+    static final long TRANSIENT_CAPSULE_DURATION_MS = 15_000L;
+    private static final long TRANSIENT_MIN_DURATION_MS = 1_000L;
+    private static final long TRANSIENT_MAX_DURATION_MS = 60_000L;
+
+    /** 临时提醒胶囊被点击：取消通知并打开 App（由 ReminderCapsuleScheduler$Receiver 处理）。 */
+    static final String ACTION_TRANSIENT_OPEN = "com.classup.app.action.HUD_TRANSIENT_OPEN";
+    /** 临时提醒胶囊点「知道了」：仅取消通知（由 ReminderCapsuleScheduler$Receiver 处理）。 */
+    static final String ACTION_TRANSIENT_DISMISS = "com.classup.app.action.HUD_TRANSIENT_DISMISS";
+
+    /** 临时提醒胶囊的超时清理状态（跨线程调用：插件桥接线程 / 广播主线程 / 服务主线程）。 */
+    private static final Object TRANSIENT_LOCK = new Object();
+    private static Handler sTransientHandler;
+    private static Runnable sTransientTimeout;
+    private static long sTransientToken = 0L;
 
     private static final String CHANNEL_ID = "classup_hud";
     private static final String CHANNEL_NAME = "悬浮提醒与灵动岛";
@@ -283,6 +306,353 @@ public class OverlayService extends Service {
             sLastError = "service_start_failed";
             return false;
         }
+    }
+
+    /**
+     * 发一条「临时提醒胶囊」通知（时间提醒到点 / 胶囊测试共用）。
+     *
+     * <p><b>为什么不是前台服务：</b>系统 Live Updates / 悬浮窗都不可用时，本方法仍要能在后台
+     * 广播接收器里直接调用，因此走 {@link NotificationManager#notify}（无需启动 Service），
+     * 也彻底规避 Android 12–17 后台启动 FGS 的限制。通知使用独立 id
+     * {@link #TRANSIENT_NOTIFICATION_ID}，不会覆盖课程胶囊的 {@code NOTIFICATION_ID} 与 FGS 通知。</p>
+     *
+     * <p><b>渠道与样式：</b>复用现有 {@code classup_live} 渠道（IMPORTANCE_DEFAULT、无声、
+     * 可见于锁屏），`setOngoing(true)` + 反射调用 Android 16 的
+     * {@code setRequestPromotedOngoing(true)} / {@code setShortCriticalText(...)}，
+     * 在支持 Live Updates 的设备/厂商系统上可被提升为状态栏/锁屏胶囊；低版本/被裁剪时优雅退化
+     * 为普通常驻通知。</p>
+     *
+     * <p><b>生命周期：</b>{@code setTimeoutAfter(durationMs)} 负责进程被杀后也能自动消失；
+     * 同时主线程 Handler 到点再取消一次（双保险，并防止部分 OEM 忽略 timeout）。点击通知 →
+     * 取消并打开 App；点「知道了」→ 取消；超时 → 自动取消。每次展示都会让旧的超时回调失效
+     * （token 递增），避免旧通知的定时器误删新通知。</p>
+     *
+     * @param context    任意 Context（内部转 ApplicationContext 保存，避免泄漏）
+     * @param title      标题（空则用「ClassUp 提醒」）
+     * @param body       副文（可为空）
+     * @param durationMs 展示时长；≤0 用默认 15 秒，夹到 [1s, 60s]
+     * @return 是否成功提交给 NotificationManager（通知权限关闭/厂商拦截时可能仍返回 true，
+     *         调用方（{@code testCapsule}）需先检查 {@link #areNotificationsEnabled}）
+     */
+    static boolean showTransientReminderCapsule(
+        Context context,
+        String title,
+        String body,
+        long durationMs
+    ) {
+        if (context == null) {
+            return false;
+        }
+        Context appContext = applicationContext(context);
+        try {
+            createNotificationChannels(appContext);
+            NotificationManager manager =
+                (NotificationManager) appContext.getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            String safeTitle = title == null ? "" : title.trim();
+            String safeBody = body == null ? "" : body.trim();
+            if (safeTitle.isEmpty() && safeBody.isEmpty()) {
+                safeTitle = "ClassUp 提醒";
+            } else if (safeTitle.isEmpty()) {
+                safeTitle = "ClassUp 提醒";
+            }
+            long requested = durationMs <= 0L ? TRANSIENT_CAPSULE_DURATION_MS : durationMs;
+            long timeoutMs = Math.max(
+                TRANSIENT_MIN_DURATION_MS,
+                Math.min(TRANSIENT_MAX_DURATION_MS, requested)
+            );
+
+            Notification.Builder builder = new Notification.Builder(appContext, LIVE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_hud_notification)
+                .setContentTitle(safeTitle)
+                .setContentText(safeBody)
+                .setStyle(new Notification.BigTextStyle().bigText(safeBody))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setPriority(Notification.PRIORITY_DEFAULT)
+                .setTimeoutAfter(timeoutMs)
+                .setContentIntent(transientOpenPendingIntent(appContext))
+                .addAction(
+                    new Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(
+                            appContext,
+                            R.drawable.ic_hud_notification
+                        ),
+                        "知道了",
+                        transientDismissPendingIntent(appContext)
+                    )
+                        .build()
+                );
+            applyTransientLiveUpdate(builder, safeTitle, safeBody);
+            Notification notification;
+            try {
+                notification = builder.build();
+            } catch (Exception buildError) {
+                // 极少数 ROM 对 Live Updates 反射/样式不兼容：退化为最小常驻通知，保证测试胶囊可见。
+                notification = new Notification.Builder(appContext, LIVE_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_hud_notification)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeBody)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(false)
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(timeoutMs)
+                    .setContentIntent(transientOpenPendingIntent(appContext))
+                    .build();
+            }
+            manager.notify(TRANSIENT_NOTIFICATION_ID, notification);
+            armTransientTimeout(appContext, timeoutMs);
+            return true;
+        } catch (Throwable error) {
+            // 通知提交失败（权限被撤销、厂商拦截、系统服务异常等）：返回 false，不抛给调用方。
+            return false;
+        }
+    }
+
+    /**
+     * 取消临时提醒胶囊通知并让所有待执行的超时回调失效；不触碰课程胶囊/FGS 通知。
+     *
+     * <p>可被通知的「知道了」/点击广播、超时 Handler、插件或测试清理调用，幂等。</p>
+     */
+    static void cancelTransientReminderCapsule(Context context) {
+        if (context == null) {
+            return;
+        }
+        synchronized (TRANSIENT_LOCK) {
+            sTransientToken++;
+            if (sTransientTimeout != null && sTransientHandler != null) {
+                try {
+                    sTransientHandler.removeCallbacks(sTransientTimeout);
+                } catch (Exception ignored) {
+                    // 忽略：Handler 可能已随 Looper 退出。
+                }
+            }
+            sTransientTimeout = null;
+        }
+        cancelTransientNotification(context);
+    }
+
+    /** 临时提醒胶囊对应的系统通知当前是否允许展示（应用通知总开关 + classup_live 渠道未被禁用）。 */
+    static boolean areNotificationsEnabled(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            NotificationManager manager =
+                (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            if (!manager.areNotificationsEnabled()) {
+                return false;
+            }
+            NotificationChannel live = manager.getNotificationChannel(LIVE_CHANNEL_ID);
+            if (live != null && live.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 从广播接收器（临时胶囊点击）打开 App。通知 PendingIntent 触发的广播享有后台启动
+     * Activity 豁免；仍包 try/catch，失败时回退 launcher Intent，绝不崩溃。
+     */
+    static void openAppFromReceiver(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            context.startActivity(mainActivityIntent(context));
+        } catch (ActivityNotFoundException missing) {
+            try {
+                Intent launch = context
+                    .getPackageManager()
+                    .getLaunchIntentForPackage(context.getPackageName());
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(launch);
+                }
+            } catch (Exception ignored) {
+                // 无路可走：静默失败，不影响通知取消。
+            }
+        } catch (Exception ignored) {
+            // 后台启动 Activity 被系统限制时：忽略，用户仍可手动打开 App。
+        }
+    }
+
+    private static Context applicationContext(Context context) {
+        try {
+            Context app = context.getApplicationContext();
+            return app != null ? app : context;
+        } catch (Exception ignored) {
+            return context;
+        }
+    }
+
+    private static void cancelTransientNotification(Context context) {
+        try {
+            NotificationManager manager =
+                (NotificationManager) applicationContext(context).getSystemService(
+                    NOTIFICATION_SERVICE
+                );
+            if (manager != null) {
+                manager.cancel(TRANSIENT_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {
+            // 取消失败无副作用：通知自带 timeoutAfter，到点仍会消失。
+        }
+    }
+
+    /**
+     * 主线程 Handler 超时取消：与 {@code setTimeoutAfter} 双保险；token 保证新通知不被旧定时器误删。
+     */
+    private static void armTransientTimeout(Context context, long timeoutMs) {
+        final Context appContext = applicationContext(context);
+        synchronized (TRANSIENT_LOCK) {
+            final long token = ++sTransientToken;
+            if (sTransientHandler == null) {
+                try {
+                    sTransientHandler = new Handler(Looper.getMainLooper());
+                } catch (Exception ignored) {
+                    sTransientHandler = null;
+                }
+            }
+            if (sTransientHandler == null) {
+                return;
+            }
+            if (sTransientTimeout != null) {
+                try {
+                    sTransientHandler.removeCallbacks(sTransientTimeout);
+                } catch (Exception ignored) {
+                    // 忽略。
+                }
+            }
+            sTransientTimeout = new Runnable() {
+                @Override
+                public void run() {
+                    boolean shouldCancel;
+                    synchronized (TRANSIENT_LOCK) {
+                        shouldCancel = sTransientToken == token;
+                        if (shouldCancel) {
+                            sTransientToken++;
+                            sTransientTimeout = null;
+                        }
+                    }
+                    if (shouldCancel) {
+                        cancelTransientNotification(appContext);
+                    }
+                }
+            };
+            try {
+                sTransientHandler.postDelayed(sTransientTimeout, timeoutMs);
+            } catch (Exception ignored) {
+                sTransientTimeout = null;
+            }
+        }
+    }
+
+    private static PendingIntent transientOpenPendingIntent(Context context) {
+        try {
+            Intent intent = new Intent(context, ReminderCapsuleScheduler.Receiver.class);
+            intent.setAction(ACTION_TRANSIENT_OPEN);
+            return PendingIntent.getBroadcast(
+                context,
+                TRANSIENT_OPEN_REQUEST,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private static PendingIntent transientDismissPendingIntent(Context context) {
+        try {
+            Intent intent = new Intent(context, ReminderCapsuleScheduler.Receiver.class);
+            intent.setAction(ACTION_TRANSIENT_DISMISS);
+            return PendingIntent.getBroadcast(
+                context,
+                TRANSIENT_DISMISS_REQUEST,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    /**
+     * 反射应用 Android 16（API 36）Live Updates 的两个可选 API：
+     * {@code setShortCriticalText}（状态栏短文案）与 {@code setRequestPromotedOngoing(true)}。
+     * 低版本或厂商裁剪时直接跳过，不影响普通通知展示。
+     */
+    private static void applyTransientLiveUpdate(
+        Notification.Builder builder,
+        String title,
+        String body
+    ) {
+        if (Build.VERSION.SDK_INT < 36) {
+            return;
+        }
+        try {
+            String shortText = transientShortCriticalText(title, body);
+            if (!shortText.isEmpty()) {
+                Notification.Builder.class
+                    .getMethod("setShortCriticalText", String.class)
+                    .invoke(builder, shortText);
+            }
+            Notification.Builder.class
+                .getMethod("setRequestPromotedOngoing", boolean.class)
+                .invoke(builder, true);
+        } catch (Throwable ignored) {
+            // 系统没有该 API / 被厂商裁剪 / 参数不兼容：退化为普通常驻通知。
+        }
+    }
+
+    /**
+     * 临时胶囊的状态栏短文案（系统对长度有上限，限制在约 7 个字符）：
+     * 时间提醒 → 「时间提醒」/「每日提醒」/「每周提醒」；测试胶囊 → 「胶囊测试」；其余回退标题前缀。
+     */
+    private static String transientShortCriticalText(String title, String body) {
+        String safeTitle = title == null ? "" : title.trim();
+        String safeBody = body == null ? "" : body.trim();
+        // 提醒副文优先于标题：即使提醒标题里带「胶囊测试」字样，时间提醒仍应显示「时间提醒」。
+        if (safeBody.contains("每日")) {
+            return "每日提醒";
+        }
+        if (safeBody.contains("每周")) {
+            return "每周提醒";
+        }
+        if (safeBody.contains("时间提醒示例")) {
+            return "胶囊测试";
+        }
+        if (safeBody.contains("时间提醒") || safeBody.contains("时间到了")) {
+            return "时间提醒";
+        }
+        if (safeTitle.contains("胶囊测试")) {
+            return "胶囊测试";
+        }
+        if (safeTitle.contains("时间提醒")) {
+            return "时间提醒";
+        }
+        if (safeTitle.isEmpty()) {
+            return "提醒";
+        }
+        int codePoints = safeTitle.codePointCount(0, safeTitle.length());
+        if (codePoints <= 7) {
+            return safeTitle;
+        }
+        return safeTitle.substring(0, safeTitle.offsetByCodePoints(0, 7));
     }
 
     // ==================================================================
@@ -1251,22 +1621,8 @@ public class OverlayService extends Service {
     }
 
     private void openApp() {
-        try {
-            startActivity(mainActivityIntent(this));
-        } catch (ActivityNotFoundException missing) {
-            // 极端情况（组件被改名/禁用）：退回系统 launcher Intent。
-            try {
-                Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(launch);
-                }
-            } catch (Exception ignored) {
-                // 无路可走：静默失败，不影响悬浮窗。
-            }
-        } catch (Exception ignored) {
-            // 后台启动 Activity 被系统限制时（Android 10+）：忽略，用户可用通知点开。
-        }
+        // 与通知点击共用同一套打开逻辑（含 launcher 回退与异常兜底）。
+        openAppFromReceiver(this);
     }
 
     // ==================================================================

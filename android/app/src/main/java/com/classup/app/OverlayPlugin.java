@@ -1,6 +1,7 @@
 package com.classup.app;
 
 import android.content.Context;
+import android.os.Build;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -44,6 +45,11 @@ import org.json.JSONObject;
  */
 @CapacitorPlugin(name = "Overlay")
 public class OverlayPlugin extends Plugin {
+
+    /** 「测试胶囊」固定文案（system/custom 两种模式仅副文时长不同）。 */
+    private static final String CAPSULE_TEST_TITLE = "ClassUp 胶囊测试";
+    private static final String CAPSULE_TEST_BODY_SYSTEM = "时间提醒示例 · 约 15 秒后消失";
+    private static final String CAPSULE_TEST_BODY_CUSTOM = "时间提醒示例 · 约 12 秒后消失";
 
     /**
      * 读取 HUD 状态（唯一可信来源）。
@@ -269,6 +275,141 @@ public class OverlayPlugin extends Plugin {
         result.put("shown", shown);
         result.put("needsOverlayPermission", false);
         result.put("reason", shown ? "" : "service_start_failed");
+        call.resolve(result);
+    }
+
+    /**
+     * 把前端的时间提醒全量同步给原生调度器（用于到点时额外展示灵动岛胶囊/悬浮卡片）。
+     *
+     * <p>参数：{@code reminders} —— 数组，每项 {@code {id, title, datetime, repeat}}：
+     * <ul>
+     *   <li>{@code id}：非空字符串（同一 id 只保留第一条有效项）；</li>
+     *   <li>{@code title}：提醒标题（空则用「时间提醒」）；</li>
+     *   <li>{@code datetime}：本地时间，支持 {@code yyyy-MM-dd'T'HH:mm}（前端 datetime-local 格式），
+     *       也兼容带秒、空格分隔与纯日期；</li>
+     *   <li>{@code repeat}：{@code none}（默认）/ {@code daily} / {@code weekly}，未知值按一次性处理。</li>
+     * </ul>
+     * 全量替换语义：空数组清空全部事件并取消原生闹钟；非法项与已过期的一次性事件跳过；
+     * 默认最多保留 100 条。</p>
+     *
+     * <p>返回 {@code {scheduled, nextTriggerAt}}：{@code scheduled} 为实际保留的事件数，
+     * {@code nextTriggerAt} 为最近一次原生闹钟触发时间（epoch 毫秒；无排程为 0）。
+     * 本方法<b>不抛异常</b>：任何解析/系统异常都 resolve 为 {@code {scheduled:0, nextTriggerAt:0}}，
+     * 不阻塞前端的提醒本地功能。</p>
+     */
+    @PluginMethod
+    public void syncReminderCapsules(PluginCall call) {
+        Context context = getContext();
+        JSObject result = new JSObject();
+        try {
+            JSArray reminders = call.getArray("reminders");
+            ReminderCapsuleScheduler.SyncResult sync = ReminderCapsuleScheduler.sync(
+                context,
+                reminders == null ? new JSONArray() : reminders
+            );
+            result.put("scheduled", sync.scheduled);
+            result.put("nextTriggerAt", sync.nextTriggerAt);
+        } catch (Exception error) {
+            result.put("scheduled", 0);
+            result.put("nextTriggerAt", 0L);
+        }
+        call.resolve(result);
+    }
+
+    /**
+     * 「测试胶囊」：在「外观 → 实时胶囊与悬浮提醒」里让用户即时验证当前模式能否展示胶囊。
+     *
+     * <p>参数：{@code mode}（可选，{@code 'system'} 或 {@code 'custom'}；缺省/非法时取当前
+     * {@code islandMode}）。返回
+     * {@code {shown, mode, needsOverlayPermission, reason, promotedAllowed, liveUpdateSupported, notificationsEnabled}}：</p>
+     * <ul>
+     *   <li><b>system</b>：API 36+ 且通知可用（应用通知开启 + {@code classup_live} 渠道未被禁用）时，
+     *       发一条约 15 秒的临时 Live Update 通知（标题「ClassUp 胶囊测试」、副文
+     *       「时间提醒示例 · 约 15 秒后消失」）；<b>不要求</b>灵动岛开关或系统实时更新开关已打开。
+     *       API &lt; 36 → {@code reason="unsupported"}；通知关闭 → {@code reason="notifications_disabled"}；
+     *       提交失败 → {@code reason="notification_post_failed"}。</li>
+     *   <li><b>custom</b>：无悬浮窗权限 → {@code shown=false, needsOverlayPermission=true,
+     *       reason="no_overlay_permission"}；有权限 → 走 {@link OverlayService#showReminder}
+     *       弹一张约 12 秒的悬浮卡片（同一文案），{@code shown} 为服务启动是否成功；
+     *       失败时 {@code reason="service_start_failed"}。</li>
+     *   <li>成功时 {@code reason=""}。{@code promotedAllowed} 表示系统是否允许本应用发布推广型
+     *       常驻通知（Android 16+ 才可能为 true），前端可据此提示用户去系统允许实时更新；
+     *       {@code notificationsEnabled} 为应用通知/实时渠道可用性；{@code liveUpdateSupported}
+     *       为 API &gt;= 36。</li>
+     * </ul>
+     *
+     * <p>本方法不 reject：任何异常都 resolve 结构化结果。</p>
+     */
+    @PluginMethod
+    public void testCapsule(PluginCall call) {
+        Context context = getContext();
+        JSObject result = new JSObject();
+        boolean liveUpdateSupported = Build.VERSION.SDK_INT >= 36;
+        boolean notificationsEnabled = OverlayService.areNotificationsEnabled(context);
+        boolean promotedAllowed = OverlayScheduler.canPostPromotedNotifications(context);
+        boolean overlayAllowed = OverlayScheduler.canDrawOverlays(context);
+        try {
+            String requested = call.getString("mode", "");
+            requested = requested == null ? "" : requested.trim().toLowerCase(java.util.Locale.ROOT);
+            String mode;
+            if (OverlayScheduler.MODE_CUSTOM.equals(requested)) {
+                mode = OverlayScheduler.MODE_CUSTOM;
+            } else if (OverlayScheduler.MODE_SYSTEM.equals(requested)) {
+                mode = OverlayScheduler.MODE_SYSTEM;
+            } else {
+                // 未指定/非法：按当前灵动岛模式测试（与前端「当前模式」按钮语义一致）。
+                mode = OverlayScheduler.islandMode(context);
+            }
+            boolean shown = false;
+            boolean needsOverlayPermission = false;
+            String reason = "";
+            if (OverlayScheduler.MODE_CUSTOM.equals(mode)) {
+                if (!overlayAllowed) {
+                    needsOverlayPermission = true;
+                    reason = "no_overlay_permission";
+                } else {
+                    shown = OverlayService.showReminder(
+                        context,
+                        CAPSULE_TEST_TITLE,
+                        CAPSULE_TEST_BODY_CUSTOM
+                    );
+                    if (!shown) {
+                        reason = "service_start_failed";
+                    }
+                }
+            } else {
+                if (!liveUpdateSupported) {
+                    reason = "unsupported";
+                } else if (!notificationsEnabled) {
+                    reason = "notifications_disabled";
+                } else {
+                    shown = OverlayService.showTransientReminderCapsule(
+                        context,
+                        CAPSULE_TEST_TITLE,
+                        CAPSULE_TEST_BODY_SYSTEM,
+                        OverlayService.TRANSIENT_CAPSULE_DURATION_MS
+                    );
+                    if (!shown) {
+                        reason = "notification_post_failed";
+                    }
+                }
+            }
+            result.put("shown", shown);
+            result.put("mode", mode);
+            result.put("needsOverlayPermission", needsOverlayPermission);
+            result.put("reason", reason);
+            result.put("promotedAllowed", promotedAllowed);
+            result.put("liveUpdateSupported", liveUpdateSupported);
+            result.put("notificationsEnabled", notificationsEnabled);
+        } catch (Exception error) {
+            result.put("shown", false);
+            result.put("mode", OverlayScheduler.MODE_SYSTEM);
+            result.put("needsOverlayPermission", false);
+            result.put("reason", "error");
+            result.put("promotedAllowed", promotedAllowed);
+            result.put("liveUpdateSupported", liveUpdateSupported);
+            result.put("notificationsEnabled", notificationsEnabled);
+        }
         call.resolve(result);
     }
 

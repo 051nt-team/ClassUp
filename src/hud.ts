@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { ReminderRepeat } from './types';
 
 /**
  * 悬浮提醒 / 「灵动岛」胶囊的 TS 封装。
@@ -103,6 +104,47 @@ export interface HudReminderResult {
   reason?: string;
 }
 
+/** `syncReminderCapsules` 的入参项：自定义时间提醒的最小信息（由前端本地列表映射）。 */
+export interface HudReminderCapsuleEntry {
+  /** 提醒本地 id，用于原生去重/覆盖排程。 */
+  id: string;
+  /** 提醒标题（原生胶囊/悬浮卡片展示用）。 */
+  title: string;
+  /** 本地时间，格式 `YYYY-MM-DDTHH:mm`（与提醒列表一致）。 */
+  datetime: string;
+  /** 重复规则：none / daily / weekly。 */
+  repeat: ReminderRepeat;
+}
+
+/** `syncReminderCapsules` 的返回值。 */
+export interface HudReminderCapsuleSyncResult {
+  /** 原生已排程的时间提醒数量。 */
+  scheduled: number;
+  /** 下一次提醒胶囊触发时间（epoch 毫秒）；0 表示没有可排程的提醒。 */
+  nextTriggerAt: number;
+}
+
+/** `testCapsule` 的返回值（已归一化）。 */
+export interface HudCapsuleTestResult {
+  /** 是否已发出示例胶囊/悬浮卡片。 */
+  shown: boolean;
+  /** 实际生效的胶囊样式。 */
+  mode: 'system' | 'custom';
+  /** 缺少悬浮窗权限（自定义悬浮胶囊需要）；前端应引导授权后重试。 */
+  needsOverlayPermission: boolean;
+  /**
+   * `shown=false` 或降级时原生给出的原因，例如：
+   * unsupported / notifications_disabled / promoted_not_allowed / no_overlay_permission / error。
+   */
+  reason?: string;
+  /** 系统是否允许本应用发布「实时更新」（系统胶囊需要）。 */
+  promotedAllowed: boolean;
+  /** 当前系统是否支持系统实时胶囊（Android 16+ 或厂商适配）。 */
+  liveUpdateSupported: boolean;
+  /** 系统通知权限是否已开启。 */
+  notificationsEnabled: boolean;
+}
+
 export interface OverlayPlugin {
   getStatus(): Promise<Partial<HudStatus>>;
   requestOverlayPermission(): Promise<Partial<OverlayPermissionResult>>;
@@ -121,6 +163,10 @@ export interface OverlayPlugin {
     title: string;
     body?: string;
   }): Promise<Partial<HudReminderResult>>;
+  syncReminderCapsules(options: {
+    reminders: HudReminderCapsuleEntry[];
+  }): Promise<Partial<HudReminderCapsuleSyncResult>>;
+  testCapsule(options?: { mode?: 'system' | 'custom' }): Promise<Partial<HudCapsuleTestResult>>;
 }
 
 export const Hud = registerPlugin<OverlayPlugin>('Overlay');
@@ -410,5 +456,92 @@ export async function showHudReminder(options: {
     return result;
   } catch {
     return { shown: false, needsOverlayPermission: false, reason: 'error' };
+  }
+}
+
+function toCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+/**
+ * 把自定义时间提醒列表同步给原生：到点时仍由系统通知提醒，同时若已开启胶囊/悬浮提醒，
+ * 原生会在系统胶囊或悬浮卡片中一并展示。
+ *
+ * - 浏览器/非原生环境直接返回 `{ scheduled: 0, nextTriggerAt: 0 }`；
+ * - 传空数组表示清空原生已排程的提醒（删除最后一条提醒时使用）；
+ * - 原生调用失败或旧版原生未实现该方法时返回默认值，**不会 throw**。
+ */
+export async function syncHudReminderCapsules(
+  reminders: HudReminderCapsuleEntry[],
+): Promise<HudReminderCapsuleSyncResult> {
+  const empty: HudReminderCapsuleSyncResult = { scheduled: 0, nextTriggerAt: 0 };
+  if (!Capacitor.isNativePlatform()) return empty;
+  const entries: HudReminderCapsuleEntry[] = (Array.isArray(reminders) ? reminders : [])
+    .filter((item): item is HudReminderCapsuleEntry => !!item && typeof item.id === 'string' && !!item.id)
+    .map((item) => ({
+      id: item.id,
+      title: typeof item.title === 'string' ? item.title : '',
+      datetime: typeof item.datetime === 'string' ? item.datetime : '',
+      repeat: item.repeat === 'daily' || item.repeat === 'weekly' ? item.repeat : 'none',
+    }));
+  try {
+    const raw = await Hud.syncReminderCapsules({ reminders: entries });
+    return {
+      scheduled: toCount(raw?.scheduled),
+      nextTriggerAt: toEpoch(raw?.nextTriggerAt),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * 让原生立即发一条示例提醒，用于验证当前胶囊样式是否生效。
+ *
+ * - `system`：系统实时胶囊/常驻通知，约 15 秒后消失；
+ * - `custom`：自定义悬浮胶囊，约 12 秒后消失；
+ * - 浏览器/非原生环境返回 `{ shown: false, reason: 'unsupported' }`；
+ * - 原生调用失败或旧版原生未实现该方法时返回 `reason: 'error'`，**不会 throw**。
+ */
+export async function testHudCapsule(
+  mode: 'system' | 'custom' = 'system',
+): Promise<HudCapsuleTestResult> {
+  const requestedMode: 'system' | 'custom' = mode === 'custom' ? 'custom' : 'system';
+  const unsupported: HudCapsuleTestResult = {
+    shown: false,
+    mode: requestedMode,
+    needsOverlayPermission: false,
+    reason: 'unsupported',
+    promotedAllowed: false,
+    liveUpdateSupported: false,
+    notificationsEnabled: false,
+  };
+  if (!Capacitor.isNativePlatform()) return unsupported;
+  try {
+    const raw = await Hud.testCapsule({ mode: requestedMode });
+    const rawMode = raw?.mode;
+    const result: HudCapsuleTestResult = {
+      shown: toBoolean(raw?.shown),
+      mode: rawMode === 'custom' || rawMode === 'system' ? rawMode : requestedMode,
+      needsOverlayPermission: toBoolean(raw?.needsOverlayPermission),
+      promotedAllowed: toBoolean(raw?.promotedAllowed),
+      liveUpdateSupported: toBoolean(raw?.liveUpdateSupported),
+      // 缺字段时按「已开启」处理，避免旧版未返回该字段时误报通知权限问题；明确 false 才提示。
+      notificationsEnabled: raw?.notificationsEnabled === false ? false : true,
+    };
+    if (typeof raw?.reason === 'string' && raw.reason) result.reason = raw.reason;
+    return result;
+  } catch {
+    return {
+      shown: false,
+      mode: requestedMode,
+      needsOverlayPermission: false,
+      reason: 'error',
+      promotedAllowed: false,
+      liveUpdateSupported: false,
+      notificationsEnabled: false,
+    };
   }
 }
