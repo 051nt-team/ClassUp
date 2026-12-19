@@ -18,3 +18,7 @@ allprojects {
         mavenCentral()
     }
 }
+
+// Keeps VS Code's JDT LS Gradle importer working with AGP 9.x. It only changes
+// the Eclipse model used by JDT LS/Buildship and is inert for normal builds.
+apply from: 'gradle/jdt-android-agp9.gradle'

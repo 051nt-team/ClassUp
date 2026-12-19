@@ -1,0 +1,259 @@
+// JDT LS Android Gradle import compatibility for AGP 9.x.
+//
+// redhat.java's bundled gradle/android/init.gradle relies on android.bootClasspath
+// and android.applicationVariants, which AGP 9 removed, so it bails out early.
+// When the eclipse plugin is present (only while JDT LS / Buildship imports the
+// workspace), this script completes the Eclipse model using AGP 9 APIs.
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.io.BufferedOutputStream
+import java.io.FileOutputStream
+import java.util.jar.JarEntry
+import java.util.jar.JarFile
+import java.util.jar.JarOutputStream
+import java.util.zip.ZipFile
+
+def ANDROID_PLUGINS = ['com.android.application', 'com.android.library']
+
+// The Groovy language server does not have Gradle's IDE-model classes on its
+// compile classpath. Use reflection so this source-controlled helper does not
+// pollute the Problems panel.
+def eclipseFileReferenceFactory = Class.forName('org.gradle.plugins.ide.eclipse.model.internal.FileReferenceFactory')
+        .getDeclaredConstructor().newInstance()
+def eclipseLibraryCtor = Class.forName('org.gradle.plugins.ide.eclipse.model.Library')
+        .getConstructor(Class.forName('org.gradle.plugins.ide.eclipse.model.FileReference'))
+def eclipseSourceFolderCtor = Class.forName('org.gradle.plugins.ide.eclipse.model.SourceFolder')
+        .getConstructor(String, String)
+def eclipseProjectDependencyCtor = Class.forName('org.gradle.plugins.ide.eclipse.model.ProjectDependency')
+        .getConstructor(String)
+def newEclipseLibrary = { File f -> eclipseLibraryCtor.newInstance(eclipseFileReferenceFactory.fromFile(f)) }
+
+// android.jar contains stubs for every java.* / javax.* package that also exists
+// in the JDK. jdt.ls's Android importer intentionally keeps the JDK container too,
+// which makes JDT report ConflictingPackageFromModules (8390063) during reconcile.
+// Build a JDT-only copy that omits packages already supplied by JDK modules.
+// Gradle still compiles against the untouched Android SDK android.jar.
+def makeJdkCompatibleAndroidJar = { File rawAndroidJar, File outputDir ->
+    def outFile = new File(outputDir, rawAndroidJar.parentFile.name + '-jdk-compat.jar')
+    if (outFile.exists() && outFile.length() > 0 && outFile.lastModified() >= rawAndroidJar.lastModified()) {
+        return outFile
+    }
+    if (!outputDir.exists()) outputDir.mkdirs()
+    def jdkPackages = new HashSet<String>()
+    java.lang.module.ModuleFinder.ofSystem().findAll().each { ref ->
+        ref.descriptor().packages().each { pkg -> jdkPackages.add(pkg) }
+    }
+    def tmp = new File(outputDir, outFile.name + '.tmp')
+    new JarFile(rawAndroidJar).withCloseable { jar ->
+        new JarOutputStream(new BufferedOutputStream(new FileOutputStream(tmp))).withCloseable { out ->
+            jar.entries().each { entry ->
+                if (entry.isDirectory()) return
+                def name = entry.name
+                def slash = name.lastIndexOf('/')
+                def pkg = slash > 0 ? name.substring(0, slash).replace('/', '.') : ''
+                if (jdkPackages.contains(pkg)) return
+                def newEntry = new JarEntry(name)
+                newEntry.setTime(entry.getTime())
+                out.putNextEntry(newEntry)
+                jar.getInputStream(entry).withCloseable { input -> input.transferTo(out) }
+                out.closeEntry()
+            }
+        }
+    }
+    Files.move(tmp.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    return outFile
+}
+
+gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { p ->
+        if (!ANDROID_PLUGINS.any { p.plugins.hasPlugin(it) }) return
+        if (!p.hasProperty('eclipse')) return
+        def android = p.extensions.findByName('android')
+        if (android == null) return
+        def eclipseModel = p.property('eclipse')
+        // android.jar contains stubs for java.* and javax.* packages. jdt.ls's
+        // Android importer deliberately keeps the JDK container as well, so the
+        // JDT compiler needs its split-package exemption for the unnamed module.
+        try {
+            eclipseModel.jdt.file.withProperties { props ->
+                props.put('org.eclipse.jdt.core.compiler.ignoreUnnamedModuleForSplitPackage', 'enabled')
+            }
+        } catch (Throwable ignored) {}
+
+        // 1. Source folders from Android source sets (java + kotlin dirs that exist)
+        def sourceDirs = []
+        try {
+            android.sourceSets.each { ss ->
+                def name = ss.name
+                ['javaDirectories', 'kotlinDirectories'].each { prop ->
+                    try {
+                        def dirs = ss.properties.get(prop)
+                        if (dirs instanceof Collection) {
+                            dirs.each { d ->
+                                if (d instanceof File && d.exists() && d.isDirectory()) {
+                                    sourceDirs << [dir: d, name: name]
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. Resolvable compile classpaths (AGP 9 removed applicationVariants)
+        def configs = []
+        ['debugCompileClasspath', 'releaseCompileClasspath',
+         'debugUnitTestCompileClasspath', 'debugAndroidTestCompileClasspath'].each { n ->
+            def c = p.configurations.findByName(n)
+            if (c != null && c.canBeResolved) configs << c
+        }
+        eclipseModel.classpath.plusConfigurations.addAll(configs)
+        // Buildship must generate R.jar before exporting the Eclipse classpath on
+        // a clean checkout. The imports above already request the debug and unit
+        // test compile classpaths, so compiling those variants is enough.
+        try {
+            def syncTasks = []
+            ['compileDebugJavaWithJavac', 'compileDebugUnitTestJavaWithJavac'].each { taskName ->
+                def task = p.tasks.findByName(taskName)
+                if (task != null) syncTasks.add(task)
+            }
+            if (!syncTasks.isEmpty()) {
+                eclipseModel.synchronizationTasks(syncTasks)
+            }
+        } catch (Throwable ignored) {}
+
+        eclipseModel.classpath.file.whenMerged { classpath ->
+            sourceDirs.each { entry ->
+                def rel = p.projectDir.toPath().relativize(entry.dir.toPath()).toString().replace('\\', '/')
+                def exists = classpath.entries.any { it.kind == 'src' && it.path == rel }
+                if (!exists) {
+                    def sf = eclipseSourceFolderCtor.newInstance(rel, 'bin/' + entry.name)
+                    if (entry.name.toLowerCase().contains('test')) {
+                        sf.entryAttributes.put('test', 'true')
+                    }
+                    classpath.entries.add(sf)
+                }
+            }
+            // android.jar from AGP 9's sdkComponents.bootClasspath (resolved at task time).
+            // Elements are Gradle FileSystemLocation (FixedFile), not java.io.File.
+            File androidJar = null
+            try {
+                def ac = p.extensions.findByName('androidComponents')
+                if (ac != null) {
+                    def bc = ac.sdkComponents.bootClasspath.get()
+                    if (bc instanceof Collection) {
+                        bc.each { loc ->
+                            File f = (loc instanceof File) ? (File) loc : (loc != null && loc.respondsTo('getAsFile') ? loc.asFile : null)
+                            if (f != null && f.name == 'android.jar' && f.exists()) {
+                                androidJar = f
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (androidJar != null) {
+                File classpathAndroidJar = androidJar
+                try {
+                    classpathAndroidJar = makeJdkCompatibleAndroidJar(androidJar, new File(p.rootProject.buildDir, 'jdt-android-compat'))
+                } catch (Throwable compatError) {
+                    println("JDT Android compat jar generation failed: ${compatError}")
+                    compatError.printStackTrace()
+                }
+                def jarPath = classpathAndroidJar.absolutePath
+                def exists = classpath.entries.any { it.kind == 'lib' && it.path == jarPath }
+                if (!exists) {
+                    def lib = newEclipseLibrary(classpathAndroidJar)
+                    int idx = classpath.entries.findIndexOf { it.kind == 'con' }
+                    classpath.entries.add(idx < 0 ? classpath.entries.size() : idx, lib)
+                }
+            }
+
+            // 3. Reimplement the jdt.ls Android importer's post-processing that was
+            // skipped when its afterEvaluate block returned early on AGP 9.
+            // (a) Add project dependencies as Eclipse project references.
+            def referencedProjects = new LinkedHashSet()
+            configs.each { configuration ->
+                try {
+                    def rootComponent = configuration.incoming.resolutionResult.root
+                    configuration.incoming.resolutionResult.allComponents.each { component ->
+                        def componentId = component.id
+                        if (componentId != rootComponent.id
+                                && componentId.class.name.contains('ProjectComponentIdentifier')) {
+                            try {
+                                if (componentId.build == rootComponent.id.build) {
+                                    def targetProject = p.findProject(componentId.projectPath)
+                                    if (targetProject != null) {
+                                        referencedProjects.add(targetProject)
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            referencedProjects.each { targetProject ->
+                def refPath = '/' + targetProject.name
+                def exists = classpath.entries.any { it.path == refPath }
+                if (!exists) {
+                    classpath.entries.add(eclipseProjectDependencyCtor.newInstance(refPath))
+                }
+            }
+
+            // (b) Replace AAR libraries with classes.jar extracted from each AAR,
+            // just like jdt.ls's AddProjectDependenciesAction does.
+            def aarOutDir = new File(p.buildDir, 'aarLibraries')
+            if (!aarOutDir.exists()) aarOutDir.mkdirs()
+            def converted = []
+            classpath.entries.each { entry ->
+                if (entry.kind == 'lib' && entry.path != null && entry.path.toLowerCase().endsWith('.aar')) {
+                    def aarFile = new File(entry.path)
+                    def baseName = entry.moduleVersion != null
+                            ? entry.moduleVersion.toString().replace(':', '-')
+                            : aarFile.name.substring(0, aarFile.name.length() - 4)
+                    def classesJar = new File(aarOutDir, baseName + '.jar')
+                    try {
+                        if (!classesJar.exists() || classesJar.lastModified() < aarFile.lastModified()) {
+                            def zip = new ZipFile(aarFile)
+                            try {
+                                def jarEntry = zip.getEntry('classes.jar')
+                                if (jarEntry != null) {
+                                    zip.getInputStream(jarEntry).withCloseable { input ->
+                                        Files.copy(input, classesJar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                                    }
+                                }
+                            } finally {
+                                zip.close()
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    if (classesJar.exists()) {
+                        def lib = newEclipseLibrary(classesJar)
+                        if (entry.sourcePath != null) {
+                            lib.setSourcePath(entry.sourcePath)
+                        }
+                        converted.add(lib)
+                    } else {
+                        converted.add(entry)
+                    }
+                } else {
+                    converted.add(entry)
+                }
+            }
+            classpath.setEntries(converted)
+
+            // (c) Add the generated application R class jar. The built-in importer
+            // normally obtains it through variant.outputs, which AGP 9 removed.
+            def rJarCandidates = [
+                    new File(p.buildDir, 'intermediates/compile_and_runtime_r_class_jar/debug/processDebugResources/R.jar'),
+                    new File(p.buildDir, 'intermediates/compile_r_class_jar/debug/generateDebugRFile/R.jar'),
+                    new File(p.buildDir, 'intermediates/compile_and_runtime_r_class_jar/release/processReleaseResources/R.jar'),
+                    new File(p.buildDir, 'intermediates/compile_r_class_jar/release/generateReleaseRFile/R.jar')
+            ]
+            rJarCandidates.each { rJar ->
+                if (rJar.exists() && !classpath.entries.any { it.kind == 'lib' && it.path == rJar.absolutePath }) {
+                    classpath.entries.add(newEclipseLibrary(rJar))
+                }
+            }
+        }
+    }
+}

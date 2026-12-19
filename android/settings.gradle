@@ -3,4 +3,28 @@ plugins {
 }
 include ':app'
 
+// A fresh clone has no node_modules, but the two Capacitor Android projects
+// included by capacitor.settings.gradle live inside it. JDT LS imports this
+// Gradle build automatically when VS Code opens the repository, so install the
+// pinned JavaScript dependencies first when they are missing. On later opens
+// this check is a no-op. Node.js/npm must be on PATH (see docs/VSCODE-AUTO-IMPORT.md).
+def capacitorAndroidProjects = [
+    new File(rootDir.parentFile, 'node_modules/@capacitor/android/capacitor'),
+    new File(rootDir.parentFile, 'node_modules/@capacitor/local-notifications/android')
+]
+if (capacitorAndroidProjects.any { !it.isDirectory() }) {
+    logger.lifecycle('ClassUp: node_modules is missing; running npm ci so the Capacitor Android projects exist...')
+    def npmExecutable = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'npm.cmd' : 'npm'
+    def npmInstall = providers.exec {
+        workingDir = rootDir.parentFile
+        commandLine(npmExecutable, 'ci', '--no-audit', '--no-fund')
+    }
+    def npmResult = npmInstall.result.get()
+    if (npmResult.exitValue != 0) {
+        logger.error(npmInstall.standardError.get())
+        throw new GradleException("ClassUp: npm ci failed (exit code ${npmResult.exitValue}). Install Node.js 20.19+ or 22.12+ with npm, run 'npm ci' in the repository root, then reload the Java language server.")
+    }
+    logger.lifecycle('ClassUp: npm dependencies installed for the Capacitor Android projects.')
+}
+
 apply from: 'capacitor.settings.gradle'

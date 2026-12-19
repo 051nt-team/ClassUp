@@ -70,47 +70,43 @@ npm run android  # sync 后打开 Android Studio
 
 浏览器预览支持课表、拖动（鼠标长按）、贴纸、二维码生成/导入解析等；教务导入、原生分享/扫码、小组件后台刷新、学习通登录需在 Android App 中使用。
 
-## VS Code 一键适配（Windows 推荐，零配置）
+## VS Code 自动导入 Android Java（推荐，无需手工同步 JAR）
 
-项目已适配 **VS Code 单窗口同时开发 Vue/TS + Android Java**（全部 `android.*`、`androidx.*`、`com.getcapacitor.*`、`com.journeyapps.*`、`R.*` 与 JUnit 均可 **Ctrl+点击跳转、零飘红**），且**绝不干扰 Android Studio**（关掉了会与 AS 冲突的 Gradle 自动导入，也不向仓库写入 `.classpath` / `.project`）。
+项目已适配 **VS Code 单窗口同时开发 Vue/TS + Android Java**。`redhat.java` 会直接自动导入 `android/` 的 Gradle 工程，并通过仓库内的 `android/gradle/jdt-android-agp9.gradle` 生成 AGP 9 兼容的 Java classpath：Android SDK、AndroidX、Capacitor、zxing、`R.jar` 与 JUnit 均可 **Ctrl+点击跳转**。不需要事先运行 `sync-vscode.bat`，也不再依赖或提交 `.vscode-libs`。
 
-新拉取仓库后，只需运行 **1 个总任务** 即可完成全部环境与语言服务器适配：
+新电脑打开步骤：
 
-1. 用 VS Code 打开**仓库根目录 `ClassUp/`**（不要只打开 `android/` 子目录）。
-2. 按 `Ctrl+Shift+P` → 输入并选择 **`Tasks: Run Task`** → 点击第一项 **`ClassUp: One-Click Setup (VS Code + Env)`**（也可以直接双击仓库根目录的 `setup-vscode.bat`，或在终端执行 `.\build.ps1 -Setup`）。
-3. 该任务会自动按顺序完成全部准备工作：
-   - 检测 **Node.js LTS**（缺失或过旧时自动通过 `winget` 安装并刷新当前终端 `PATH`）；
-   - 检测 **JDK 21**（缺失时自动通过 `winget` 安装 `Microsoft.OpenJDK.21`；如检测到本机被忽略的 `android/.gradle/config.properties` 误指 VS Code 内置 JRE 会自动修复）；
-   - 检测 **Android SDK**（按 `android/variables.gradle` 自动补齐缺失的 `platform-tools`、对应版本 `platforms` 与 `build-tools`，并生成被忽略的 `android/local.properties`；本机已装好时直接跳过）；
-   - 检测并自动安装推荐扩展 **`redhat.java`**（Language Support for Java by Red Hat）与 **`Vue.volar`**（若本机同时装了 `oracle.oracle-java`，建议在扩展栏对其选择「禁用(工作区)」以免与 `redhat.java` 冲突）；
-   - 自动安装 `npm` 依赖，并运行 `:app:exportVscodeJavaLibs` 将剔除 JDK 21 冲突包后的 `android.jar`、全部编译/测试 JAR 与 Capacitor Java 源码导出到被 `.gitignore` 忽略的 `android/.vscode-libs/`（采用稳定文件名 + SHA-256 增量比对，开着 VS Code 重跑也不会撞文件锁）；
-   - 首次尚未缓存 Gradle 分发包时，自动用**官方 SHA-256 校验 + 国内高速镜像**预热缓存（不改动 `gradle-wrapper.properties`，校验不通过或不可用时自动回退官方源），避免校园网/无代理环境拉 Gradle 卡死。
-4. **如果之前在 VS Code 里打开过本项目**：跑完后按 `Ctrl+Shift+P` 执行一次 **`Java: Clean Java Language Server Workspace`** → **`Restart and delete`**，清除旧版失败的 Gradle 导入缓存即可立即恢复全包跳转。
+1. 安装推荐的 `redhat.java` 与 `Vue.volar` 扩展，并准备好 Node.js/npm、JDK 21、Android SDK；首次打开还可以联网自动获取 Gradle/Android 依赖。
+2. 用 VS Code 打开**仓库根目录 `ClassUp/`**（不要只打开 `android/` 子目录），等待首次 Java/Gradle 导入完成。`android/settings.gradle` 会在 `node_modules` 缺少 Capacitor 源码时自动执行 `npm ci`。
+3. 如果之前在 VS Code 里打开过旧版本，执行一次 `Java: Clean Java Language Server Workspace` → **Restart and delete**，再等待自动导入。
+4. 不需要也不应把本机 JDK、Android SDK 或 Gradle 用户目录的绝对路径写进仓库配置。
 
-日常修改 `.java` 源码无需重跑初始化；后续按 `Ctrl+Shift+B` 运行 Debug 构建时，如检测到已初始化 `android/.vscode-libs/`，会在同一次 Gradle 构建中自动增量刷新 `R.jar` 与新增依赖（仅改动 `res/` 或依赖且暂不打包时，也可运行 `ClassUp: Sync VS Code Java IntelliSense` 或双击 `sync-vscode.bat` 快速刷新）。
+前置条件、自动引导细节与验证记录见 [docs/VSCODE-AUTO-IMPORT.md](docs/VSCODE-AUTO-IMPORT.md)。
+
+> **可选环境准备（Windows）**：缺少 Node.js、JDK 21、Android SDK 或扩展时，可运行 `ClassUp: One-Click Setup (VS Code + Env)` 任务（`.\build.ps1 -Setup` / `setup-vscode.bat`）补齐环境。新的自动导入不需要该任务生成的 `android/.vscode-libs/`；这些 JAR 仅作为旧手工 `referencedLibraries` 方案的回退产物保留。
 
 ### VS Code 任务与根目录脚本速查
 
 | VS Code 任务（`Tasks: Run Task`） | 等效命令 / 脚本 | 用途 |
 |---|---|---|
-| **`ClassUp: One-Click Setup (VS Code + Env)`** | `.\build.ps1 -Setup` / `setup-vscode.bat` | **首次打开必跑**：补齐 Node/JDK/Android SDK/推荐扩展 + 依赖 + VS Code Java 跳转 |
-| `ClassUp: Build Debug APK`（`Ctrl+Shift+B` 默认） | `.\build.ps1` / `build.bat` | 构建前端、同步 Capacitor、打包 Debug APK（自动保鲜 VS Code 依赖） |
+| `ClassUp: One-Click Setup (VS Code + Env)` | `.\build.ps1 -Setup` / `setup-vscode.bat` | 可选：补齐 Node/JDK/Android SDK/推荐扩展（同时导出旧方案的回退 JAR） |
+| `ClassUp: Build Debug APK`（`Ctrl+Shift+B` 默认） | `.\build.ps1` / `build.bat` | 构建前端、同步 Capacitor、打包 Debug APK |
 | `ClassUp: Build Debug APK and Install` | `.\build.ps1 -Install` | 构建 Debug APK 并安装启动到模拟器/真机 |
 | `ClassUp: Build Release APK (unsigned)` | `.\build.ps1 -Release` | 构建未签名 Release APK |
 | `ClassUp: Build Web Only` | `.\build.ps1 -WebOnly` | 仅构建前端 `dist/`（不触发 Android） |
-| `ClassUp: Sync VS Code Java IntelliSense` | `.\build.ps1 -SyncVscode` / `sync-vscode.bat` | 仅快速增量刷新 `android/.vscode-libs/` |
+| `ClassUp: Sync VS Code Java IntelliSense` | `.\build.ps1 -SyncVscode` / `sync-vscode.bat` | 旧手工方案的回退刷新；自动 Gradle 导入不需要 |
 
 ## 一键构建（Windows）
 
 项目根目录提供 [build.ps1](build.ps1)、[setup-vscode.bat](setup-vscode.bat) 和 [build.bat](build.bat)：
 
 ```powershell
-.\build.ps1 -Setup       # 一键初始化环境与 VS Code Java/Vue 适配（新机/首次推荐）
+.\build.ps1 -Setup       # 可选：补齐缺失环境/扩展（同时导出旧方案回退 JAR）
 .\build.ps1              # 构建 Debug APK
 .\build.ps1 -Install     # 构建 Debug APK 并安装到模拟器/真机
 .\build.ps1 -Release     # 构建未签名 Release APK
 .\build.ps1 -WebOnly     # 只构建前端（dist/）
-.\build.ps1 -SyncVscode  # 仅增量刷新 VS Code Java 依赖（android/.vscode-libs/）
+.\build.ps1 -SyncVscode  # 仅旧手工方案回退刷新（自动 Gradle 导入不需要）
 ```
 
 也可以双击 `setup-vscode.bat` / `build.bat`，或在 VS Code 中按 `Ctrl+Shift+B` 运行默认构建任务（[.vscode/tasks.json](.vscode/tasks.json) 同时提供一键初始化、安装、Release、WebOnly、增量同步任务）。

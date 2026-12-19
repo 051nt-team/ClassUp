@@ -1,20 +1,12 @@
 {
-  "java.import.gradle.enabled": false,
+  "java.import.gradle.enabled": true,
+  "java.import.gradle.wrapper.enabled": true,
   "java.import.maven.enabled": false,
-  "java.configuration.updateBuildConfiguration": "disabled",
-  "java.project.sourcePaths": [
-    "android/app/src/main/java",
-    "android/app/src/test/java"
-  ],
-  "java.project.outputPath": "android/.vscode-java-out",
-  "java.project.referencedLibraries": {
-    "include": [
-      "android/.vscode-libs/*.jar"
-    ],
-    "sources": {
-      "android/.vscode-libs/capacitor-android.jar": "android/.vscode-libs/sources/capacitor-android-sources.jar"
-    }
-  },
+  "java.gradle.buildServer.enabled": "off",
+  "gradle.autoDetect": "off",
+  "java.jdt.ls.androidSupport.enabled": "on",
+  "java.configuration.updateBuildConfiguration": "automatic",
   "java.compile.nullAnalysis.mode": "disabled",
-  "typescript.tsdk": "node_modules/typescript/lib"
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "java.jdt.ls.vmargs": "-XX:+UseParallelGC -XX:GCTimeRatio=4 -XX:AdaptiveSizePolicyWeight=90 -Dsun.zip.disableMemoryMapping=true -Xmx4G -Xms100m -Xlog:disable"
 }
