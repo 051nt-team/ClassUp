@@ -10,6 +10,7 @@ dist/
 .research/
 .preview/
 .gradle-home/
+.node-install.lock
 
 # Android / 编辑器
 android/.gradle/

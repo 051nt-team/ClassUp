@@ -72,46 +72,46 @@ npm run android  # sync 后打开 Android Studio
 
 ## VS Code 自动导入 Android Java（推荐，无需手工同步 JAR）
 
-项目已适配 **VS Code 单窗口同时开发 Vue/TS + Android Java**。`redhat.java` 会直接自动导入 `android/` 的 Gradle 工程，并通过仓库内的 `android/gradle/jdt-android-agp9.gradle` 生成 AGP 9 兼容的 Java classpath：Android SDK、AndroidX、Capacitor、zxing、`R.jar` 与 JUnit 均可 **Ctrl+点击跳转**。不需要事先运行 `sync-vscode.bat`，也不再依赖或提交 `.vscode-libs`。
+项目已适配 **VS Code 单窗口同时开发 Vue/TS + Android Java**。安装 `redhat.java` 后用 VS Code 打开**仓库根目录**即可：扩展会用自带 JRE 自动运行 Gradle 导入，`android/gradle/jdt-android-agp9.gradle` 在导入阶段只生成资源/R（不编译 Java、不触发 `jlink`），补齐 Android SDK、AndroidX、Capacitor、zxing、`R.jar` 与 JUnit 的 classpath，均可 **Ctrl+点击跳转**。不需要事先运行 `sync-vscode.bat`，也不需要用户级 JDK 设置或 `.vscode-libs`；**JDK 21 只是实际打包 APK 的前提，不是 IDE 首次导入的前提**。
 
 新电脑打开步骤：
 
-1. 安装推荐的 `redhat.java` 与 `Vue.volar` 扩展，并准备好 Node.js/npm、JDK 21、Android SDK；首次打开还可以联网自动获取 Gradle/Android 依赖。
-2. 用 VS Code 打开**仓库根目录 `ClassUp/`**（不要只打开 `android/` 子目录），等待首次 Java/Gradle 导入完成。`android/settings.gradle` 会在 `node_modules` 缺少 Capacitor 源码时自动执行 `npm ci`。
+1. 安装推荐的 `redhat.java` 与 `Vue.volar` 扩展，准备好 Node.js **>=24.0.0**（带 npm，位于 `PATH`）和 Android SDK（Platform 37、Platform-Tools、Build-Tools，许可已接受）；首次打开需要联网下载 Gradle/Android 依赖，并信任工作区。
+2. 用 VS Code 打开**仓库根目录 `ClassUp/`**（不要只打开 `android/` 子目录），等待首次 Java/Gradle 导入完成。`android/settings.gradle` 会在 `node_modules` 缺失或不完整时自动执行 `npm ci --include=dev`（带文件锁和完成标记，失败时显示 npm 原始输出）。
 3. 如果之前在 VS Code 里打开过旧版本，执行一次 `Java: Clean Java Language Server Workspace` → **Restart and delete**，再等待自动导入。
-4. 不需要也不应把本机 JDK、Android SDK 或 Gradle 用户目录的绝对路径写进仓库配置。
+4. 不需要也不应把本机 JDK、Android SDK 或 Gradle 用户目录的绝对路径写进仓库配置。自动导入不需要 `java.import.gradle.java.home` 或 `java.jdt.ls.java.home`；实际构建需要完整 JDK 21（见下文）。
 
 前置条件、自动引导细节与验证记录见 [docs/VSCODE-AUTO-IMPORT.md](docs/VSCODE-AUTO-IMPORT.md)。
 
-> **可选环境准备（Windows）**：缺少 Node.js、JDK 21、Android SDK 或扩展时，可运行 `ClassUp: One-Click Setup (VS Code + Env)` 任务（`.\build.ps1 -Setup` / `setup-vscode.bat`）补齐环境。新的自动导入不需要该任务生成的 `android/.vscode-libs/`；这些 JAR 仅作为旧手工 `referencedLibraries` 方案的回退产物保留。
+> **可选环境准备（Windows）**：缺少 Node.js、JDK 21、Android SDK 或扩展时，可运行 `ClassUp: One-Click Setup (VS Code + Env)` 任务（`.\build.ps1 -Setup` / `setup-vscode.bat`）补齐环境（缺 Node/JDK 时它会用 winget 自动安装或失败，不只是提示）。新的自动导入不读取该任务生成的 `android/.vscode-libs/`；`-SyncVscode` 只对旧手工 `referencedLibraries` 方案有意义，新配置下不是可直接使用的回退，若要回到旧方案需手工恢复旧版设置。
 
 ### VS Code 任务与根目录脚本速查
 
 | VS Code 任务（`Tasks: Run Task`） | 等效命令 / 脚本 | 用途 |
 |---|---|---|
-| `ClassUp: One-Click Setup (VS Code + Env)` | `.\build.ps1 -Setup` / `setup-vscode.bat` | 可选：补齐 Node/JDK/Android SDK/推荐扩展（同时导出旧方案的回退 JAR） |
+| `ClassUp: One-Click Setup (VS Code + Env)` | `.\build.ps1 -Setup` / `setup-vscode.bat` | 可选：补齐 Node/JDK/Android SDK/推荐扩展（同时导出旧方案的 JAR）；JDK 21 供实际构建使用 |
 | `ClassUp: Build Debug APK`（`Ctrl+Shift+B` 默认） | `.\build.ps1` / `build.bat` | 构建前端、同步 Capacitor、打包 Debug APK |
 | `ClassUp: Build Debug APK and Install` | `.\build.ps1 -Install` | 构建 Debug APK 并安装启动到模拟器/真机 |
 | `ClassUp: Build Release APK (unsigned)` | `.\build.ps1 -Release` | 构建未签名 Release APK |
 | `ClassUp: Build Web Only` | `.\build.ps1 -WebOnly` | 仅构建前端 `dist/`（不触发 Android） |
-| `ClassUp: Sync VS Code Java IntelliSense` | `.\build.ps1 -SyncVscode` / `sync-vscode.bat` | 旧手工方案的回退刷新；自动 Gradle 导入不需要 |
+| `ClassUp: Sync VS Code Java IntelliSense` | `.\build.ps1 -SyncVscode` / `sync-vscode.bat` | 仅旧手工 classpath 方案使用；自动 Gradle 导入不需要，新配置也不读取它生成的 `.vscode-libs` |
 
 ## 一键构建（Windows）
 
 项目根目录提供 [build.ps1](build.ps1)、[setup-vscode.bat](setup-vscode.bat) 和 [build.bat](build.bat)：
 
 ```powershell
-.\build.ps1 -Setup       # 可选：补齐缺失环境/扩展（同时导出旧方案回退 JAR）
+.\build.ps1 -Setup       # 可选：补齐缺失环境/扩展（同时导出旧方案 JAR；用于实际构建的 JDK 21）
 .\build.ps1              # 构建 Debug APK
 .\build.ps1 -Install     # 构建 Debug APK 并安装到模拟器/真机
 .\build.ps1 -Release     # 构建未签名 Release APK
 .\build.ps1 -WebOnly     # 只构建前端（dist/）
-.\build.ps1 -SyncVscode  # 仅旧手工方案回退刷新（自动 Gradle 导入不需要）
+.\build.ps1 -SyncVscode  # 仅旧手工 classpath 方案使用（自动 Gradle 导入不需要）
 ```
 
 也可以双击 `setup-vscode.bat` / `build.bat`，或在 VS Code 中按 `Ctrl+Shift+B` 运行默认构建任务（[.vscode/tasks.json](.vscode/tasks.json) 同时提供一键初始化、安装、Release、WebOnly、增量同步任务）。
 
-脚本会自动检查 Node.js 版本（要求 `^20.19.0` 或 `>=22.12.0`）、查找 JDK 21（`JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JBR 等）和 Android SDK，在依赖缺失或过期时执行 `npm install`，然后构建前端、同步 Capacitor 并调用 Gradle。打包后的 APK 会复制到项目根目录：
+脚本会自动检查 Node.js 版本（Vite 检查要求 `^20.19.0` 或 `>=22.12.0`，对 `<24` 会警告；锁定的 `@capacitor/cli@9.2.0` 实际要求 `>=24.0.0`，新电脑请直接准备 Node.js 24+）、查找 JDK 21（`JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JBR 等）和 Android SDK，在依赖缺失或过期时执行 `npm install`，然后构建前端、同步 Capacitor 并调用 Gradle。打包后的 APK 会复制到项目根目录：
 
 - Debug：`ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`
 - Release：`ClassUp-v<version>-unsigned.apk`（仍需自行签名）
@@ -120,7 +120,7 @@ npm run android  # sync 后打开 Android Studio
 
 也可以直接用根目录的 `debug.bat` / `release.bat` 打包：两者会先执行 `npm run sync`（构建并同步前端到 `android/`）再调用 Gradle，避免打进旧前端产物；`sync-android.bat` 仍是 `npm install` + `npm run sync`（只同步、不打包）。
 
-> 构建统一使用 **JDK 21**。仓库已移除原先强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；如果仍出现 `jlink executable ...\.vscode\extensions\redhat.java-...\jre\...\bin\jlink.exe does not exist` 或 `Invalid Java installation`，说明本机 Gradle 选到了 VS Code Java 扩展自带 JRE/其他 JDK。优先改用 `.\build.ps1 -Install`（自动设置 JDK 21），或在终端里把 `JAVA_HOME` 指向 JDK 21；也可以在本机用户级 `%USERPROFILE%\.gradle\gradle.properties` 中写入 `org.gradle.java.home=<JDK 21 路径>`（不要提交到仓库）。
+> 实际构建统一使用完整的 **JDK 21**（含 `jlink`）。仓库已移除原先强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；如果终端构建仍出现 `jlink executable ...\.vscode\extensions\redhat.java-...\jre\...\bin\jlink.exe does not exist` 或 `Invalid Java installation`，说明 Gradle 选到了 VS Code Java 扩展自带 JRE/其他 JDK。优先改用 `.\build.ps1 -Install`（自动设置 JDK 21），或在终端里把 `JAVA_HOME` 指向 JDK 21；也可以在本机用户级 `%USERPROFILE%\.gradle\gradle.properties` 中写入 `org.gradle.java.home=<JDK 21 路径>`（不要提交到仓库）。**VS Code 自动导入阶段只处理资源/R（不编译 Java），因此首次导入本身不需要用户级 JDK 设置。**
 >
 > **Android Studio 里构建失败时**：IDE 的 Gradle JDK 会覆盖项目/用户级 `gradle.properties`。到 `Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK` 选择 JDK 21；若当前是 `Gradle local Java home`（`android/.idea/gradle.xml` 的 `#GRADLE_LOCAL_JAVA_HOME`），请同时检查被忽略的本机文件 `android/.gradle/config.properties` 的 `java.home` 是否仍指向旧 JRE（例如 VS Code Red Hat JRE 25），改成 JDK 21 的路径后重新 Sync。`android/gradle.properties` 里的 `org.gradle.java.home` 是机器相关路径，不要提交。
 

@@ -6,25 +6,103 @@ include ':app'
 // A fresh clone has no node_modules, but the two Capacitor Android projects
 // included by capacitor.settings.gradle live inside it. JDT LS imports this
 // Gradle build automatically when VS Code opens the repository, so install the
-// pinned JavaScript dependencies first when they are missing. On later opens
-// this check is a no-op. Node.js/npm must be on PATH (see docs/VSCODE-AUTO-IMPORT.md).
+// pinned JavaScript dependencies first when they are missing or stale. A marker
+// written only after a successful `npm ci` prevents a half-finished install from
+// being mistaken for a complete one. Node.js >=24 with npm must be on PATH
+// (see docs/VSCODE-AUTO-IMPORT.md).
+//
+// Disable this automatic step with -Pclassup.skipNpmAutoInstall=true or
+// CLASSUP_SKIP_NPM_AUTOINSTALL=1 when a CI/container wants to manage node_modules itself.
+def repoRoot = rootDir.parentFile
+def packageJson = new File(repoRoot, 'package.json')
+def packageLock = new File(repoRoot, 'package-lock.json')
+def nodeModulesDir = new File(repoRoot, 'node_modules')
+def npmMarker = new File(nodeModulesDir, '.classup-npm-ci')
+def npmLockFile = new File(repoRoot, '.node-install.lock')
 def capacitorAndroidProjects = [
-    new File(rootDir.parentFile, 'node_modules/@capacitor/android/capacitor'),
-    new File(rootDir.parentFile, 'node_modules/@capacitor/local-notifications/android')
+    new File(nodeModulesDir, '@capacitor/android/capacitor'),
+    new File(nodeModulesDir, '@capacitor/local-notifications/android')
 ]
-if (capacitorAndroidProjects.any { !it.isDirectory() }) {
-    logger.lifecycle('ClassUp: node_modules is missing; running npm ci so the Capacitor Android projects exist...')
-    def npmExecutable = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'npm.cmd' : 'npm'
-    def npmInstall = providers.exec {
-        workingDir = rootDir.parentFile
-        commandLine(npmExecutable, 'ci', '--no-audit', '--no-fund')
+
+def sha256File = { File f ->
+    def md = java.security.MessageDigest.getInstance('SHA-256')
+    f.withInputStream { input ->
+        byte[] buffer = new byte[65536]
+        int read
+        while ((read = input.read(buffer)) > 0) {
+            md.update(buffer, 0, read)
+        }
     }
-    def npmResult = npmInstall.result.get()
-    if (npmResult.exitValue != 0) {
-        logger.error(npmInstall.standardError.get())
-        throw new GradleException("ClassUp: npm ci failed (exit code ${npmResult.exitValue}). Install Node.js 20.19+ or 22.12+ with npm, run 'npm ci' in the repository root, then reload the Java language server.")
+    md.digest().encodeHex().toString()
+}
+def npmMarkerText = { ->
+    'v1:' + sha256File(packageJson) + ':' + sha256File(packageLock) + '\n'
+}
+def npmInstallComplete = { ->
+    if (capacitorAndroidProjects.any { !it.isDirectory() }) return false
+    if (!npmMarker.isFile() || !packageJson.isFile() || !packageLock.isFile()) return false
+    return npmMarker.getText('UTF-8').trim() == npmMarkerText().trim()
+}
+def skipAutoInstall = gradle.startParameter.projectProperties['classup.skipNpmAutoInstall']?.toBoolean() == true ||
+        System.getenv('CLASSUP_SKIP_NPM_AUTOINSTALL') == '1'
+
+if (!npmInstallComplete()) {
+    if (skipAutoInstall) {
+        logger.warn('ClassUp: node_modules is missing or stale, and automatic npm install is disabled. Run "npm ci --include=dev" in the repository root, then reload the Java language server.')
+    } else {
+        logger.lifecycle('ClassUp: node_modules is missing or stale; running npm ci --include=dev so the Capacitor Android projects exist...')
+        def lockRaf = null
+        def lockChannel = null
+        def lockHandle = null
+        try {
+            lockRaf = new java.io.RandomAccessFile(npmLockFile, 'rw')
+            lockChannel = lockRaf.channel
+            lockHandle = lockChannel.lock()
+            // Another Gradle/IDE process may have completed the install while we waited.
+            if (!npmInstallComplete()) {
+                // NODE_ENV=production or npm_config_omit=dev would drop build tooling.
+                def blockedEnvNames = ['NODE_ENV', 'NPM_CONFIG_OMIT', 'NPM_CONFIG_PRODUCTION', 'NPM_CONFIG_ONLY', 'NPM_CONFIG_INCLUDE'] as Set
+                def cleanEnv = System.getenv().findAll { key, value -> !blockedEnvNames.contains(key.toUpperCase(java.util.Locale.ROOT)) }
+                def npmExecutable = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'npm.cmd' : 'npm'
+                def npmInstall = providers.exec {
+                    workingDir = repoRoot
+                    environment = cleanEnv
+                    commandLine(npmExecutable, 'ci', '--include=dev', '--no-audit', '--no-fund')
+                    ignoreExitValue = true
+                }
+                def npmResult = null
+                try {
+                    npmResult = npmInstall.result.get()
+                } catch (Exception ex) {
+                    throw new GradleException("ClassUp: could not start 'npm ci'. Install Node.js >=24.0.0 with npm on PATH, or run 'npm ci --include=dev' in the repository root and reload the Java language server. Cause: ${ex.message}", ex)
+                }
+                if (npmResult.exitValue != 0) {
+                    try {
+                        def npmStderr = npmInstall.standardError.getAsText().get()
+                        if (npmStderr?.trim()) logger.error(npmStderr)
+                    } catch (Exception ex) {
+                        logger.error("ClassUp: could not read npm stderr: ${ex.message}")
+                    }
+                    try {
+                        def npmStdout = npmInstall.standardOutput.getAsText().get()
+                        if (npmStdout?.trim()) logger.error(npmStdout)
+                    } catch (Exception ex) {
+                        logger.error("ClassUp: could not read npm stdout: ${ex.message}")
+                    }
+                    throw new GradleException("ClassUp: npm ci failed (exit code ${npmResult.exitValue}). Check the npm output above. This project requires Node.js >=24.0.0 (the locked @capacitor/cli@9.2.0 engine). Fix the cause, run 'npm ci --include=dev' in the repository root, then reload the Java language server.")
+                }
+                if (capacitorAndroidProjects.any { !it.isDirectory() }) {
+                    throw new GradleException('ClassUp: npm ci exited successfully but the Capacitor Android projects are still missing. Check that package-lock.json contains @capacitor/android and @capacitor/local-notifications, reinstall with "npm ci --include=dev", then reload the Java language server.')
+                }
+                java.nio.file.Files.write(npmMarker.toPath(), npmMarkerText().getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                logger.lifecycle('ClassUp: npm dependencies installed for the Capacitor Android projects.')
+            }
+        } finally {
+            try { if (lockHandle != null) lockHandle.release() } catch (Exception ignored) {}
+            try { if (lockChannel != null) lockChannel.close() } catch (Exception ignored) {}
+            try { if (lockRaf != null) lockRaf.close() } catch (Exception ignored) {}
+        }
     }
-    logger.lifecycle('ClassUp: npm dependencies installed for the Capacitor Android projects.')
 }
 
 apply from: 'capacitor.settings.gradle'
