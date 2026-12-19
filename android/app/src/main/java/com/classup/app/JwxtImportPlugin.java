@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Cipher;
 
@@ -61,8 +62,7 @@ public class JwxtImportPlugin extends Plugin {
     private static final String AUTH_BASE = AUTH_ORIGIN + "/esc-sso";
     private static final int TIMEOUT_MS = 20000;
     private static final int MAX_BODY_BYTES = 5 * 1024 * 1024;
-    private final java.util.concurrent.atomic.AtomicBoolean importing =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final AtomicBoolean importing = new AtomicBoolean(false);
 
     private static final class ImportException extends IOException {
         private static final long serialVersionUID = 1L;
