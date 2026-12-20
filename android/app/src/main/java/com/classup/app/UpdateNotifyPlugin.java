@@ -12,7 +12,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
  * 「新版本摘要推送」的 JS ↔ 原生桥：前端通过它保存当前版本与开关、读取后台检查状态、
- * 手动触发一次检查（外观页「检查更新」的兜底），以及打开系统通知设置页。
+ * 手动触发一次检查（设置 → 应用与更新「检查更新」的兜底），以及打开系统通知设置页。
  *
  * <p><b>业务分工：</b>版本比较、GitHub 接口访问、摘要提取、通知发送、闹钟排程全部在原生侧
  * （{@link UpdateNotifyScheduler}），前端只负责展示。原因是后台检查发生在 App 未运行的广播里，
@@ -59,8 +59,15 @@ public class UpdateNotifyPlugin extends Plugin {
         }
         Boolean enabled = call.getBoolean("enabled");
         Integer intervalHours = call.getInt("intervalHours");
+        String ignoredVersion = call.getString("ignoredVersion");
         call.resolve(
-            UpdateNotifyScheduler.configure(getContext(), currentVersion, enabled, intervalHours)
+            UpdateNotifyScheduler.configure(
+                getContext(),
+                currentVersion,
+                enabled,
+                intervalHours,
+                ignoredVersion
+            )
         );
     }
 
@@ -93,7 +100,7 @@ public class UpdateNotifyPlugin extends Plugin {
 
     /**
      * 立刻在后台线程检查一次，返回 {@code { hasUpdate, version?, summary?, error? }}。
-     * 用于「外观 → 检查更新」的兜底路径：JS 侧自有检查失败（超时/被限流）时可以走原生这条通道，
+     * 用于「设置 → 应用与更新 → 检查更新」的兜底路径：JS 侧自有检查失败（超时/被限流）时可以走原生这条通道，
      * 两者行为完全一致（同一个解析、同一套去重与通知逻辑），因此发现新版本时同样会发通知，
      * 且同一版本仍只通知一次。
      * <p>网络与解析异常不 reject，而是放在 {@code error} 字段里返回；只有进程级意外才走兜底

@@ -238,12 +238,18 @@ export interface FeedbackReportInput {
   note?: string;
   /** 反馈主题，默认「ClassUp 问题反馈」 */
   subject?: string;
+  /**
+   * 是否附带本机诊断日志（默认 true）。
+   * 为 false 时不读取、不输出日志条数与诊断记录段，仅保留环境、时间、主题与用户填写内容；
+   * 用于「意见反馈」轻量面板，避免把本机日志带出。
+   */
+  includeLogs?: boolean;
 }
 
 export interface FeedbackReport {
   /** 报告正文（脱敏后），用于预览/复制/邮件正文/Issue body */
   text: string;
-  /** 报告条数 */
+  /** 报告条数（附带日志时的日志条数；includeLogs=false 时为 0） */
   count: number;
 }
 
@@ -308,62 +314,72 @@ function buildCompactReport(
   input: FeedbackReportInput,
   options: { maxEntries: number; maxEncoded: number },
 ): string {
-  const entries = loadDiagnostics();
+  const includeLogs = input.includeLogs !== false;
+  const entries = includeLogs ? loadDiagnostics() : [];
   const lines: string[] = [
     `环境：${environmentSummary()}`,
     `时间：${formatTime(Date.now())}`,
-    `日志条数：${entries.length}`,
   ];
+  if (includeLogs) lines.push(`日志条数：${entries.length}`);
   if (input.note && input.note.trim()) {
     lines.push('', '补充说明：', redact(input.note, 600));
   }
-  lines.push('', '--- 最近诊断记录 ---');
-  if (!entries.length) {
-    lines.push('（暂无诊断记录）');
-  } else {
-    for (const entry of entries.slice(-options.maxEntries)) {
-      lines.push(formatEntryLine(entry));
-    }
-    if (entries.length > options.maxEntries) {
-      lines.push(
-        `（仅显示最近 ${options.maxEntries} 条；完整日志共 ${entries.length} 条，已复制到剪贴板）`,
-      );
+  if (includeLogs) {
+    lines.push('', '--- 最近诊断记录 ---');
+    if (!entries.length) {
+      lines.push('（暂无诊断记录）');
+    } else {
+      for (const entry of entries.slice(-options.maxEntries)) {
+        lines.push(formatEntryLine(entry));
+      }
+      if (entries.length > options.maxEntries) {
+        lines.push(
+          `（仅显示最近 ${options.maxEntries} 条；完整日志共 ${entries.length} 条，已复制到剪贴板）`,
+        );
+      }
     }
   }
   lines.push(
     '',
     '---',
-    '说明：以上内容由 ClassUp 在本机生成，仅包含诊断信息，不含账号、密码、Cookie、课表或任务内容。',
+    includeLogs
+      ? '说明：以上内容由 ClassUp 在本机生成，仅包含诊断信息，不含账号、密码、Cookie、课表或任务内容。'
+      : '说明：以上内容由 ClassUp 在本机生成，仅包含环境与你填写的内容，不含账号、密码、Cookie、课表或任务内容。',
   );
   return truncateToEncodedLength(lines.join('\n'), options.maxEncoded);
 }
 
 /** 生成可预览、可复制的诊断报告（不含任何隐私数据） */
 export function buildFeedbackReport(input: FeedbackReportInput = {}): FeedbackReport {
-  const entries = loadDiagnostics();
+  const includeLogs = input.includeLogs !== false;
+  const entries = includeLogs ? loadDiagnostics() : [];
   const subject = redact(input.subject || 'ClassUp 问题反馈', 80);
   const lines: string[] = [
     subject,
     '',
     `环境：${environmentSummary()}`,
     `时间：${formatTime(Date.now())}`,
-    `日志条数：${entries.length}`,
   ];
+  if (includeLogs) lines.push(`日志条数：${entries.length}`);
   if (input.note && input.note.trim()) {
     lines.push('', '补充说明：', redact(input.note, 1200));
   }
-  lines.push('', '--- 诊断记录 ---');
-  if (!entries.length) {
-    lines.push('（暂无诊断记录）');
-  } else {
-    for (const entry of entries) {
-      lines.push(formatEntryLine(entry));
+  if (includeLogs) {
+    lines.push('', '--- 诊断记录 ---');
+    if (!entries.length) {
+      lines.push('（暂无诊断记录）');
+    } else {
+      for (const entry of entries) {
+        lines.push(formatEntryLine(entry));
+      }
     }
   }
   lines.push(
     '',
     '---',
-    '说明：以上内容由 ClassUp 在本机生成，仅包含诊断信息，不含账号、密码、Cookie、课表或任务内容。',
+    includeLogs
+      ? '说明：以上内容由 ClassUp 在本机生成，仅包含诊断信息，不含账号、密码、Cookie、课表或任务内容。'
+      : '说明：以上内容由 ClassUp 在本机生成，仅包含环境与你填写的内容，不含账号、密码、Cookie、课表或任务内容。',
   );
   const joined = sanitizeSurrogates(lines.join('\n'));
   return { text: safeSlice(joined, 20000), count: entries.length };

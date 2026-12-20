@@ -9,8 +9,11 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.ColorStateList;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
@@ -26,7 +29,6 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.util.ArrayDeque;
@@ -36,7 +38,7 @@ import java.util.List;
 import java.util.TimeZone;
 
 /**
- * 悬浮提醒卡片 + 「灵动岛」胶囊的唯一宿主（前台服务）。
+ * 悬浮提醒卡片 + ClassUp 顶部胶囊的唯一宿主（前台服务）。
  *
  * <p><b>为什么两者共用一个服务：</b>它们都需要 {@code SYSTEM_ALERT_WINDOW}、都需要「按当前时间
  * 每分钟刷新」、都需要在课程边界被唤醒。合成一个前台服务只有一份常驻通知、一个 Handler、
@@ -60,7 +62,7 @@ import java.util.TimeZone;
  *   <li>两个开关都关闭、或没有悬浮权限 → 立刻 {@code stopSelf}，并取消闹钟；</li>
  *   <li>至少一个开关打开且有权 → 保持前台服务；胶囊无内容显示时只隐藏视图、不退出服务，
  *       因为下一次课程边界需要随时可渲染（服务空闲时不做任何轮询，只有闹钟/Handler 定时点）；</li>
- *   <li>两个开关都关但有排队中的卡片（JS 显式调用 {@code showHudReminder}）→ 继续存活到卡片播完。</li>
+ *   <li>两个开关都关但有排队中的卡片 → 继续存活到卡片播完。</li>
  * </ul></p>
  *
  * <p><b>线程模型：</b>Service 的回调都在主线程；所有 WindowManager 操作、Handler tick、
@@ -102,7 +104,7 @@ public class OverlayService extends Service {
     private static final int PENDING_OPEN_APP_REQUEST = 0x48554433;
     /**
      * 临时提醒胶囊通知 id（独立于 FGS/课程胶囊的 {@link #NOTIFICATION_ID}）：
-     * 时间提醒到点或「测试胶囊」时短暂发布，绝不覆盖课程实时胶囊与前台服务通知。
+     * 「测试胶囊」时短暂发布，绝不覆盖课程实时胶囊与前台服务通知。
      */
     static final int TRANSIENT_NOTIFICATION_ID = 0x48554433; // "HUD3"
     private static final int TRANSIENT_OPEN_REQUEST = 0x48554435;
@@ -113,9 +115,9 @@ public class OverlayService extends Service {
     private static final long TRANSIENT_MIN_DURATION_MS = 1_000L;
     private static final long TRANSIENT_MAX_DURATION_MS = 60_000L;
 
-    /** 临时提醒胶囊被点击：取消通知并打开 App（由 ReminderCapsuleScheduler$Receiver 处理）。 */
+    /** 临时提醒胶囊被点击：取消通知并打开 App（由 CapsuleTestReceiver 处理）。 */
     static final String ACTION_TRANSIENT_OPEN = "com.classup.app.action.HUD_TRANSIENT_OPEN";
-    /** 临时提醒胶囊点「知道了」：仅取消通知（由 ReminderCapsuleScheduler$Receiver 处理）。 */
+    /** 临时提醒胶囊点「知道了」：仅取消通知（由 CapsuleTestReceiver 处理）。 */
     static final String ACTION_TRANSIENT_DISMISS = "com.classup.app.action.HUD_TRANSIENT_DISMISS";
 
     /** 临时提醒胶囊的超时清理状态（跨线程调用：插件桥接线程 / 广播主线程 / 服务主线程）。 */
@@ -125,7 +127,7 @@ public class OverlayService extends Service {
     private static long sTransientToken = 0L;
 
     private static final String CHANNEL_ID = "classup_hud";
-    private static final String CHANNEL_NAME = "悬浮提醒与灵动岛";
+	private static final String CHANNEL_NAME = "悬浮提醒与胶囊";
     /**
      * 系统实时胶囊（Android 16+ Live Updates / 厂商流体云等）使用的通知渠道。
      * 与低优先级常驻通知分开：系统 Live Updates 通常要求 IMPORTANCE_DEFAULT 及以上，
@@ -157,15 +159,20 @@ public class OverlayService extends Service {
     private boolean foregroundStarted;
     private boolean shuttingDown;
 
-    private View cardView;
+	private View cardView;
+	private String lastNotificationSignature = "";
+    private static String sLastVibrationSignature = "";
+    /**
+     * 服务/进程启动后的第一次通知刷新只记录状态，不震动。
+     * 否则每次冷启动 App（服务随进程重建）都会把「初始化」误当成课程状态变化而震一下。
+     */
+    private static boolean sVibrationInitialized = false;
     private WindowManager.LayoutParams cardParams;
     private final ArrayDeque<Reminder> queue = new ArrayDeque<>();
 
     private View islandView;
     private WindowManager.LayoutParams islandParams;
-    private boolean islandExpanded;
     private Runnable tickRunnable;
-    private Runnable expandCollapseRunnable;
 
     /** 一条待展示的提醒（标题 + 内容）。卡片同一时间只显示一条，其余排队。 */
     private static final class Reminder {
@@ -249,11 +256,15 @@ public class OverlayService extends Service {
             if (manager == null) {
                 return;
             }
-            manager.notify(
-                NOTIFICATION_ID,
-                buildNotification(context, snapshot, false, liveActive, true)
-            );
-            sLastError = "";
+		manager.notify(
+			NOTIFICATION_ID,
+			buildNotification(context, snapshot, false, liveActive, true)
+		);
+		vibrateForSignature(
+			context,
+			notificationSignature(snapshot, liveActive, true)
+		);
+		sLastError = "";
         } catch (Exception ignored) {
             sLastError = "notification_update_failed";
         }
@@ -289,7 +300,7 @@ public class OverlayService extends Service {
     }
 
     /**
-     * JS 显式弹一条悬浮提醒（自定义时间提醒 / 课程开始前提醒的 JS 侧触发）。
+     * 测试胶囊时弹一条自定义悬浮提醒。
      */
     static boolean showReminder(Context context, String title, String body) {
         if (context == null) {
@@ -309,7 +320,7 @@ public class OverlayService extends Service {
     }
 
     /**
-     * 发一条「临时提醒胶囊」通知（时间提醒到点 / 胶囊测试共用）。
+     * 发一条「临时提醒胶囊」通知（测试胶囊用）。
      *
      * <p><b>为什么不是前台服务：</b>系统 Live Updates / 悬浮窗都不可用时，本方法仍要能在后台
      * 广播接收器里直接调用，因此走 {@link NotificationManager#notify}（无需启动 Service），
@@ -334,7 +345,7 @@ public class OverlayService extends Service {
      * @return 是否成功提交给 NotificationManager（通知权限关闭/厂商拦截时可能仍返回 true，
      *         调用方（{@code testCapsule}）需先检查 {@link #areNotificationsEnabled}）
      */
-    static boolean showTransientReminderCapsule(
+    static boolean showTransientCapsule(
         Context context,
         String title,
         String body,
@@ -407,9 +418,11 @@ public class OverlayService extends Service {
                     .setContentIntent(transientOpenPendingIntent(appContext))
                     .build();
             }
-            manager.notify(TRANSIENT_NOTIFICATION_ID, notification);
-            armTransientTimeout(appContext, timeoutMs);
-            return true;
+	manager.notify(TRANSIENT_NOTIFICATION_ID, notification);
+	armTransientTimeout(appContext, timeoutMs);
+	// 全局「通知震动」：临时系统胶囊没有可切换的振动渠道，成功发出后补一次原生震动。
+	NotificationVibration.vibrate(appContext);
+	return true;
         } catch (Throwable error) {
             // 通知提交失败（权限被撤销、厂商拦截、系统服务异常等）：返回 false，不抛给调用方。
             return false;
@@ -421,7 +434,7 @@ public class OverlayService extends Service {
      *
      * <p>可被通知的「知道了」/点击广播、超时 Handler、插件或测试清理调用，幂等。</p>
      */
-    static void cancelTransientReminderCapsule(Context context) {
+    static void cancelTransientCapsule(Context context) {
         if (context == null) {
             return;
         }
@@ -563,7 +576,7 @@ public class OverlayService extends Service {
 
     private static PendingIntent transientOpenPendingIntent(Context context) {
         try {
-            Intent intent = new Intent(context, ReminderCapsuleScheduler.Receiver.class);
+            Intent intent = new Intent(context, CapsuleTestReceiver.class);
             intent.setAction(ACTION_TRANSIENT_OPEN);
             return PendingIntent.getBroadcast(
                 context,
@@ -578,7 +591,7 @@ public class OverlayService extends Service {
 
     private static PendingIntent transientDismissPendingIntent(Context context) {
         try {
-            Intent intent = new Intent(context, ReminderCapsuleScheduler.Receiver.class);
+            Intent intent = new Intent(context, CapsuleTestReceiver.class);
             intent.setAction(ACTION_TRANSIENT_DISMISS);
             return PendingIntent.getBroadcast(
                 context,
@@ -621,29 +634,16 @@ public class OverlayService extends Service {
 
     /**
      * 临时胶囊的状态栏短文案（系统对长度有上限，限制在约 7 个字符）：
-     * 时间提醒 → 「时间提醒」/「每日提醒」/「每周提醒」；测试胶囊 → 「胶囊测试」；其余回退标题前缀。
+     * 测试胶囊 → 「胶囊测试」；其余回退标题前缀。
      */
     private static String transientShortCriticalText(String title, String body) {
         String safeTitle = title == null ? "" : title.trim();
         String safeBody = body == null ? "" : body.trim();
-        // 提醒副文优先于标题：即使提醒标题里带「胶囊测试」字样，时间提醒仍应显示「时间提醒」。
-        if (safeBody.contains("每日")) {
-            return "每日提醒";
-        }
-        if (safeBody.contains("每周")) {
-            return "每周提醒";
-        }
-        if (safeBody.contains("时间提醒示例")) {
+        if (safeBody.contains("胶囊示例")) {
             return "胶囊测试";
-        }
-        if (safeBody.contains("时间提醒") || safeBody.contains("时间到了")) {
-            return "时间提醒";
         }
         if (safeTitle.contains("胶囊测试")) {
             return "胶囊测试";
-        }
-        if (safeTitle.contains("时间提醒")) {
-            return "时间提醒";
         }
         if (safeTitle.isEmpty()) {
             return "提醒";
@@ -748,7 +748,6 @@ public class OverlayService extends Service {
             }
         }
         tickRunnable = null;
-        expandCollapseRunnable = null;
         foregroundStarted = false;
         sRunning = false;
         sIslandVisible = false;
@@ -887,7 +886,7 @@ public class OverlayService extends Service {
     }
 
     // ==================================================================
-    // 灵动岛
+    // ClassUp 顶部胶囊
     // ==================================================================
 
     private void renderIsland(OverlayScheduler.Timeline.Snapshot snapshot) {
@@ -895,31 +894,105 @@ public class OverlayService extends Service {
             if (!inflateIsland()) {
                 return;
             }
-        }
-        try {
+	}
+	try {
+		applyIslandStyle();
             TextView title = islandView.findViewById(R.id.hud_island_title);
             TextView trailing = islandView.findViewById(R.id.hud_island_trailing);
-            TextView panelTitle = islandView.findViewById(R.id.hud_island_panel_title);
-            TextView panelMeta = islandView.findViewById(R.id.hud_island_panel_meta);
-            TextView panelStatus = islandView.findViewById(R.id.hud_island_panel_status);
-            ProgressBar progress = islandView.findViewById(R.id.hud_island_panel_progress);
 
             title.setText(snapshot.islandTitle);
             trailing.setText(snapshot.islandTrailing);
-            panelTitle.setText(snapshot.panelTitle);
-            panelMeta.setText(snapshot.panelMeta);
-            panelStatus.setText(snapshot.panelStatus);
-            progress.setProgress(snapshot.progress);
-            // 课外（stale / 无课）时不要把胶囊做得像可点击的课程卡，但仍可点开看提示。
-            progress.setVisibility(snapshot.stale ? View.GONE : View.VISIBLE);
         } catch (Exception error) {
             // 视图状态异常不应影响 refresh 主流程。
             sLastError = "island_render_failed";
         }
-        sIslandVisible = true;
-    }
+	sIslandVisible = true;
+}
 
-    private boolean inflateIsland() {
+/**
+ * 应用创意工坊选择的「顶部胶囊样式」：仅作用于自定义悬浮胶囊（classic / light / accent）。
+ * 系统胶囊由系统渲染，样式不可控；本方法用 GradientDrawable 动态绘制，无需新增资源文件。
+ */
+private void applyIslandStyle() {
+	String style = OverlayScheduler.islandStyle(this);
+	int accent = parseThemeColor(OverlayScheduler.accent(this), 0xFF4F8CFF);
+	int pillStart;
+	int pillEnd;
+	int panelColor;
+	int strokeColor;
+	int titleColor;
+	int trailingColor;
+	int metaColor;
+	int statusColor;
+	int buttonColor;
+	int progressColor;
+	int progressTrackColor;
+	if (OverlayScheduler.ISLAND_STYLE_LIGHT.equals(style)) {
+        // ClassUp 顶部胶囊浅色主题：浅灰药丸、深色文字、全圆角
+		pillStart = 0xFFF5F5F7;
+		pillEnd = 0xFFF5F5F7;
+		panelColor = 0xFFFBFBFD;
+		strokeColor = 0x14000000;
+		titleColor = 0xFF1C1C1E;
+		trailingColor = 0xFF6E6E73;
+		metaColor = 0xFF6E6E73;
+		statusColor = 0xFF3A3A3C;
+		buttonColor = accent;
+		progressColor = accent;
+		progressTrackColor = 0x1F000000;
+	} else if (OverlayScheduler.ISLAND_STYLE_ACCENT.equals(style)) {
+		// 主题色长条：跟随 App 主题色，白字、深色按钮
+		pillStart = accent;
+		pillEnd = accent;
+		panelColor = accent;
+		strokeColor = 0x33FFFFFF;
+		titleColor = 0xFFFFFFFF;
+		trailingColor = 0xF2FFFFFF;
+		metaColor = 0xE6FFFFFF;
+		statusColor = 0xFFFFFFFF;
+		buttonColor = 0xFF1C1C1E;
+		progressColor = 0xFFFFFFFF;
+		progressTrackColor = 0x33FFFFFF;
+	} else {
+        // ClassUp 顶部胶囊墨色主题：纯黑药丸、全圆角、白字，贴合顶部挖孔区域
+		pillStart = 0xFF000000;
+		pillEnd = 0xFF000000;
+		panelColor = 0xFF0A0A0F;
+		strokeColor = 0x24FFFFFF;
+		titleColor = 0xFFFFFFFF;
+		trailingColor = 0xB8FFFFFF;
+		metaColor = 0xB8FFFFFF;
+		statusColor = 0xD9FFFFFF;
+		buttonColor = accent;
+		progressColor = 0xFFFFFFFF;
+		progressTrackColor = 0x33FFFFFF;
+	}
+	View pill = islandView;
+	TextView title = islandView.findViewById(R.id.hud_island_title);
+	TextView trailing = islandView.findViewById(R.id.hud_island_trailing);
+
+	GradientDrawable pillBg = new GradientDrawable(
+		GradientDrawable.Orientation.LEFT_RIGHT,
+		new int[] { pillStart, pillEnd }
+	);
+	// 大圆角（≥ 高度一半）形成 ClassUp 顶部胶囊的药丸长条。
+	pillBg.setCornerRadius(dp(22));
+	pillBg.setStroke(dp(1), strokeColor);
+	pill.setBackground(pillBg);
+
+	title.setTextColor(titleColor);
+	trailing.setTextColor(trailingColor);
+}
+
+private static int parseThemeColor(String hex, int fallback) {
+	try {
+		return Color.parseColor(hex);
+	} catch (Throwable ignored) {
+		return fallback;
+	}
+}
+
+private boolean inflateIsland() {
         try {
             islandView = LayoutInflater.from(uiContext != null ? uiContext : this)
                 .inflate(R.layout.overlay_island, null);
@@ -927,25 +1000,27 @@ public class OverlayService extends Service {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            // 未设 FLAG_LAYOUT_IN_SCREEN 时 y=0 已位于状态栏下方，不再叠加 topInsetPx() 避免双倍下移。
+            // 使用屏幕绝对坐标，让黑色药丸可以包住居中的挖孔/摄像头；
+            // 仍留 4dp 顶部呼吸空间，不把内容贴死在屏幕边缘。
             params.y = dp(4);
             applyCutoutMode(params);
             islandParams = params;
 
-            View pill = islandView.findViewById(R.id.hud_island_pill);
-            pill.setOnClickListener(v -> toggleIslandPanel());
-            islandView
-                .findViewById(R.id.hud_island_panel_open)
-                .setOnClickListener(v -> {
-                    collapseIslandPanel();
-                    openApp();
-                });
-
-            windowManager.addView(islandView, islandParams);
+		// 先按用户选择的胶囊样式绘制，再挂到 WindowManager，避免首帧闪回旧方形圆角兜底。
+		applyIslandStyle();
+		islandView.setAlpha(0f);
+		islandView.setTranslationY(-dp(6));
+		windowManager.addView(islandView, islandParams);
+		islandView.animate()
+			.alpha(1f)
+			.translationY(0f)
+			.setDuration(180L)
+			.start();
             return true;
         } catch (Exception error) {
             // addView 失败最常见的原因是权限在检查之后被撤销（BadTokenException/SecurityException）。
@@ -961,73 +1036,24 @@ public class OverlayService extends Service {
             sIslandVisible = false;
             return;
         }
-        removePanelCollapse();
-        islandExpanded = false;
-        try {
-            windowManager.removeViewImmediate(islandView);
-        } catch (Exception ignored) {
-            // 已经被系统移除/从未添加成功：忽略。
-        }
+        final View fadingView = islandView;
         islandView = null;
         islandParams = null;
         sIslandVisible = false;
-    }
-
-    private void toggleIslandPanel() {
-        if (islandView == null) {
-            return;
-        }
-        View panel = islandView.findViewById(R.id.hud_island_panel);
-        if (panel == null) {
-            return;
-        }
-        islandExpanded = panel.getVisibility() != View.VISIBLE;
-        panel.setVisibility(islandExpanded ? View.VISIBLE : View.GONE);
-        if (islandExpanded) {
-            removePanelCollapse();
-            expandCollapseRunnable = new Runnable() {
-                @Override
-                public void run() {
-                    islandExpanded = false;
-                    if (islandView != null) {
-                        View current = islandView.findViewById(R.id.hud_island_panel);
-                        if (current != null) {
-                            current.setVisibility(View.GONE);
-                        }
+        fadingView.animate()
+            .alpha(0f)
+            .translationY(-dp(4))
+            .setDuration(140L)
+            .withEndAction(() -> {
+                try {
+                    if (windowManager != null) {
+                        windowManager.removeViewImmediate(fadingView);
                     }
-                    expandCollapseRunnable = null;
+                } catch (Exception ignored) {
+                    // 已经被系统移除：忽略。
                 }
-            };
-            try {
-                main.postDelayed(expandCollapseRunnable, PANEL_TIMEOUT_MS);
-            } catch (Exception ignored) {
-                expandCollapseRunnable = null;
-            }
-        } else {
-            removePanelCollapse();
-        }
-    }
-
-    private void collapseIslandPanel() {
-        removePanelCollapse();
-        islandExpanded = false;
-        if (islandView != null) {
-            View current = islandView.findViewById(R.id.hud_island_panel);
-            if (current != null) {
-                current.setVisibility(View.GONE);
-            }
-        }
-    }
-
-    private void removePanelCollapse() {
-        if (expandCollapseRunnable != null && main != null) {
-            try {
-                main.removeCallbacks(expandCollapseRunnable);
-            } catch (Exception ignored) {
-                // 忽略。
-            }
-        }
-        expandCollapseRunnable = null;
+            })
+            .start();
     }
 
     // ==================================================================
@@ -1060,11 +1086,13 @@ public class OverlayService extends Service {
             return;
         }
         Reminder reminder = queue.pollFirst();
-        if (reminder == null) {
-            return;
-        }
-        showCard(reminder);
-    }
+	if (reminder == null) {
+		return;
+	}
+	// 课前悬浮提醒是可见提醒，也遵守全局「通知震动」；关闭后不震动。
+	NotificationVibration.vibrate(this);
+	showCard(reminder);
+}
 
     private void showCard(Reminder reminder) {
         try {
@@ -1284,7 +1312,7 @@ public class OverlayService extends Service {
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("灵动岛与悬浮提醒运行期间的常驻通知");
+			channel.setDescription("胶囊与悬浮提醒运行期间的常驻通知");
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.setShowBadge(false);
@@ -1371,21 +1399,10 @@ public class OverlayService extends Service {
                     ? liveNotificationText(snapshot, liveActive)
                     : notificationText(snapshot, islandVisible)
             )
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setShowWhen(false)
-            .setContentIntent(openAppPendingIntent(context))
-            .addAction(
-                new Notification.Action.Builder(
-                    android.graphics.drawable.Icon.createWithResource(
-                        context,
-                        R.drawable.ic_hud_notification
-                    ),
-                    liveChannel ? "停止实时胶囊" : "停止悬浮",
-                    stopPendingIntent(context)
-                )
-                    .build()
-            );
+		.setOngoing(true)
+		.setOnlyAlertOnce(true)
+		.setShowWhen(false)
+		.setContentIntent(openAppPendingIntent(context));
         if (liveChannel) {
             builder
                 .setPriority(Notification.PRIORITY_DEFAULT)
@@ -1504,14 +1521,54 @@ public class OverlayService extends Service {
             if (manager == null) {
                 return;
             }
-            manager.notify(
-                NOTIFICATION_ID,
-                buildNotification(this, snapshot, islandVisible, liveActive, systemMode)
-            );
-        } catch (Exception ignored) {
+	manager.notify(
+		NOTIFICATION_ID,
+		buildNotification(this, snapshot, islandVisible, liveActive, systemMode)
+	);
+	vibrateForSignature(
+		this,
+		notificationSignature(snapshot, liveActive, systemMode)
+	);
+	} catch (Exception ignored) {
             // 通知更新失败不影响悬浮窗本身。
-        }
-    }
+	}
+}
+
+/**
+ * 课程胶囊/常驻通知的「状态签名」：只包含当前课程身份与可见时段，不含每分钟倒计时，
+ * 用于避免每次分钟 tick 都震动；换课/进入下一节/失效状态时才触发一次。
+ */
+private static String notificationSignature(
+	OverlayScheduler.Timeline.Snapshot snapshot,
+	boolean liveActive,
+	boolean systemMode
+) {
+	String courseKey = "none";
+	if (snapshot != null) {
+		if (snapshot.ongoing != null) {
+			courseKey = "in:" + snapshot.ongoing.name + "@" + snapshot.ongoing.startMinutes;
+		} else if (snapshot.next != null) {
+			courseKey = "next:" + snapshot.next.name + "@" + snapshot.next.startMinutes;
+		}
+	}
+	return systemMode + "|" + liveActive + "|"
+		+ (snapshot != null && snapshot.stale ? "stale" : "fresh") + "|" + courseKey;
+}
+
+/** 全局通知震动：同一状态只震一次；关闭开关时 NotificationVibration 内部静默忽略。 */
+private static void vibrateForSignature(Context context, String signature) {
+	String value = signature == null ? "" : signature;
+	if (!sVibrationInitialized) {
+		sVibrationInitialized = true;
+		sLastVibrationSignature = value;
+		return;
+	}
+	if (value.equals(sLastVibrationSignature)) {
+		return;
+	}
+	sLastVibrationSignature = value;
+	NotificationVibration.vibrate(context);
+}
 
     private static void applyProgressStyle(
         Notification.Builder builder,
@@ -1584,7 +1641,11 @@ public class OverlayService extends Service {
         }
     }
 
-    private static PendingIntent openAppPendingIntent(Context context) {
+    /**
+     * 「点击通知 / 打开 App」的 Activity PendingIntent（与课程胶囊通知共用同一份）。
+     * 包内可见：课程胶囊通知与其他提醒共用同一入口，保证点击行为一致。
+     */
+    static PendingIntent openAppPendingIntent(Context context) {
         Intent intent = mainActivityIntent(context);
         try {
             return PendingIntent.getActivity(
@@ -1645,7 +1706,6 @@ public class OverlayService extends Service {
             }
         }
         tickRunnable = null;
-        expandCollapseRunnable = null;
         queue.clear();
         removeCardView();
         hideIsland();

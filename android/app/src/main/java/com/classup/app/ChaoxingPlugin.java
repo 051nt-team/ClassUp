@@ -204,10 +204,9 @@ public class ChaoxingPlugin extends Plugin {
         Integer maxCoursesOpt = call.getInt("maxCourses");
         int maxCourses = maxCoursesOpt == null ? DEFAULT_MAX_COURSES : maxCoursesOpt;
         maxCourses = Math.max(1, Math.min(HARD_MAX_COURSES, maxCourses));
-        Boolean includeExamsOpt = call.getBoolean("includeExams");
-        boolean includeExams = includeExamsOpt == null || includeExamsOpt;
-        final int finalMaxCourses = maxCourses;
-        final boolean finalIncludeExams = includeExams;
+		final int finalMaxCourses = maxCourses;
+		// 1.5.1：学习通只读同步作业，不再探测/请求考试接口；保留 includeExams 参数仅兼容旧前端并忽略。
+		final boolean finalIncludeExams = false;
 
         synchronized (syncLock) {
             if (syncing.get()) {
@@ -405,17 +404,19 @@ public class ChaoxingPlugin extends Plugin {
         // 4) 考试兜底：全校考试安排表（tr.dataTr）。无论课程内考试是否成功都请求一次，
         //    仅用于补充/兜底；与课程内结果按 标题+开始时间 去重，优先保留带课程名/直链的条目。
         if (includeExams) {
-            boolean globalFetched = false;
-            boolean globalLooksEmpty = false;
-            String globalError = null;
+		boolean globalFetched = false;
+		boolean globalLooksEmpty = false;
+		String globalBody = "";
+		String globalError = null;
             List<ChaoxingParser.ExamItem> globalExams = new ArrayList<>();
             try {
                 pause();
                 HttpResult gr = httpRequest(GLOBAL_EXAM_LIST, "GET", null, cookie, BASE_URL);
                 if (isAuthFailure(gr)) throw authExpired();
-                if (gr.status == 200) {
-                    globalFetched = true;
-                    globalLooksEmpty = ChaoxingParser.looksLikeEmptyList(gr.body);
+		if (gr.status == 200) {
+			globalFetched = true;
+			globalBody = gr.body == null ? "" : gr.body;
+			globalLooksEmpty = ChaoxingParser.looksLikeEmptyList(gr.body);
                     globalExams = ChaoxingParser.parseExams(gr.body, "", GLOBAL_EXAM_LIST, System.currentTimeMillis());
                 } else {
                     globalError = "HTTP " + gr.status;
@@ -441,10 +442,12 @@ public class ChaoxingPlugin extends Plugin {
             } else if (globalFetched && !globalExams.isEmpty()) {
                 warnings.add("考试列表为尽力解析：课程内考试入口未能确认，已改用全校考试安排兜底；"
                         + "可能缺少课程名/原页链接或遗漏个别考试，请以学习通官方页面为准。");
-            } else if (globalFetched) {
-                if (!globalLooksEmpty) {
-                    warnings.add("未从考试接口解析到考试条目（可能暂无考试，或考试页面已改版）；作业数据不受影响，请以学习通官方页面为准。");
-                }
+			} else if (globalFetched) {
+				// 明确空页，或明显是有效考试列表/考试表结构但没有任何条目：都按“暂无考试”处理，
+				// 不再对用户/诊断产生“未从考试接口解析到考试条目”的误报。
+				if (!globalLooksEmpty && !ChaoxingParser.looksLikeExamListPage(globalBody)) {
+					warnings.add("未从考试接口解析到考试条目（可能暂无考试，或考试页面已改版）；作业数据不受影响，请以学习通官方页面为准。");
+				}
                 // 明确“暂无考试”页：不额外 warning，正常展示空态
             } else if (!exams.isEmpty()) {
                 warnings.add("全校考试列表获取失败" + (globalError == null ? "" : "（" + globalError + "）")

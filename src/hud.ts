@@ -1,8 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import type { ReminderRepeat } from './types';
+import type { IslandStyleId } from './workshop';
 
 /**
- * 悬浮提醒 / 「灵动岛」胶囊的 TS 封装。
+ * 悬浮提醒 / ClassUp 顶部胶囊的 TS 封装。
  *
  * 原生侧（Android）由三个类实现：
  * - `OverlayPlugin`：本文件对应的 Capacitor 插件（授权、开关、数据同步、状态）；
@@ -23,15 +23,31 @@ export interface HudStatus {
   /** 是否已获得「显示在其他应用的上层」（悬浮窗）权限。 */
   overlayAllowed: boolean;
   /**
-   * 灵动岛呈现方式：
+   * 顶部胶囊呈现方式：
    * - `system`（默认）：系统实时胶囊（Android 16+ Live Updates / 厂商流体云等），不绘制悬浮窗；
    * - `custom`：自定义顶部悬浮胶囊（需要悬浮窗权限，兼容旧系统）。
    */
   islandMode: 'system' | 'custom';
-  /** 灵动岛开关是否保存为开启（即使没权限，用户的选择也会被保存）。 */
+  /** 顶部胶囊开关是否保存为开启（即使没权限，用户的选择也会被保存）。 */
   islandEnabled: boolean;
+  /** 自定义悬浮胶囊的视觉风格（创意工坊）；系统胶囊由系统渲染，不受影响。 */
+  islandStyle: IslandStyleId;
+  /** 原生侧保存的 App 主题色（#RRGGBB），用于「主题色顶部胶囊」；由 setHudAccent 同步。 */
+  accent: string;
   /** 悬浮提醒开关是否保存为开启。 */
   reminderEnabled: boolean;
+	/** 全局通知震动开关（默认关闭）：更新摘要、课程胶囊/悬浮提醒均受控。 */
+	notificationVibrationEnabled: boolean;
+  /**
+   * 归一后的设备厂商：oneplus / oppo / xiaomi / vivo / honor / huawei / samsung / google / other。
+   * 仅用于提示与诊断，不参与权限判断。
+   */
+  oem: string;
+  /**
+   * 是否建议改用「自定义悬浮」胶囊：API < 36、未允许实时更新，或部分 OEM
+   * （一加/OPPO/小米/vivo/荣耀/华为/三星）上系统胶囊可能只显示普通通知或不可用。
+   */
+  suggestCustomCapsule: boolean;
   /** 是否已经弹过首次询问（保证「首次询问只弹一次」）。 */
   prompted: boolean;
   /** 开关已打开但缺少悬浮权限：前端应引导用户去授权，而不是报错。 */
@@ -94,36 +110,6 @@ export interface HudSchedulePayload {
   leadMinutes?: number;
 }
 
-/** `showHudReminder` 的返回值。 */
-export interface HudReminderResult {
-  /** 原生是否已把卡片加入播放队列。 */
-  shown: boolean;
-  /** 缺少悬浮权限：前端应引导授权。 */
-  needsOverlayPermission: boolean;
-  /** `shown=false` 时的原因：no_overlay_permission / unsupported。 */
-  reason?: string;
-}
-
-/** `syncReminderCapsules` 的入参项：自定义时间提醒的最小信息（由前端本地列表映射）。 */
-export interface HudReminderCapsuleEntry {
-  /** 提醒本地 id，用于原生去重/覆盖排程。 */
-  id: string;
-  /** 提醒标题（原生胶囊/悬浮卡片展示用）。 */
-  title: string;
-  /** 本地时间，格式 `YYYY-MM-DDTHH:mm`（与提醒列表一致）。 */
-  datetime: string;
-  /** 重复规则：none / daily / weekly。 */
-  repeat: ReminderRepeat;
-}
-
-/** `syncReminderCapsules` 的返回值。 */
-export interface HudReminderCapsuleSyncResult {
-  /** 原生已排程的时间提醒数量。 */
-  scheduled: number;
-  /** 下一次提醒胶囊触发时间（epoch 毫秒）；0 表示没有可排程的提醒。 */
-  nextTriggerAt: number;
-}
-
 /** `testCapsule` 的返回值（已归一化）。 */
 export interface HudCapsuleTestResult {
   /** 是否已发出示例胶囊/悬浮卡片。 */
@@ -145,28 +131,59 @@ export interface HudCapsuleTestResult {
   notificationsEnabled: boolean;
 }
 
+/** `getCapsuleDiagnostics` 的返回值：胶囊/提醒权限与运行状态快照。 */
+export interface CapsuleDiagnostics {
+  sdkInt: number;
+  androidVersion: string;
+  manufacturer: string;
+  brand: string;
+  model: string;
+  oem: string;
+  notificationsEnabled: boolean;
+  liveUpdateSupported: boolean;
+  promotedAllowed: boolean;
+  overlayAllowed: boolean;
+  exactAlarmAllowed: boolean;
+  batteryOptimizationIgnored: boolean;
+  islandEnabled: boolean;
+  islandMode: 'system' | 'custom';
+  reminderEnabled: boolean;
+  serviceRunning: boolean;
+  liveUpdateActive: boolean;
+  islandVisible: boolean;
+  suggestCustomCapsule: boolean;
+}
+
+/** `openExactAlarmSettings` 的返回值。 */
+export interface HudExactAlarmSettingsResult {
+  /** 是否成功打开了设置页（Android 11 及以下无需权限时也按已满足处理）。 */
+  opened: boolean;
+  /** 返回时系统是否已允许精确闹钟。 */
+  exactAlarmAllowed: boolean;
+  reason?: string;
+}
+
 export interface OverlayPlugin {
   getStatus(): Promise<Partial<HudStatus>>;
   requestOverlayPermission(): Promise<Partial<OverlayPermissionResult>>;
   setIslandEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
   setIslandMode(options: { mode: 'system' | 'custom' }): Promise<Partial<HudStatus>>;
-  setReminderEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
-  markPrompted(): Promise<Partial<HudStatus>>;
+setReminderEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
+  setNotificationVibrationEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
+  setIslandStyle(options: { style: IslandStyleId }): Promise<Partial<HudStatus>>;
+  setAccent(options: { color: string }): Promise<Partial<HudStatus>>;
+markPrompted(): Promise<Partial<HudStatus>>;
   openLiveUpdateSettings(): Promise<{ opened?: boolean; reason?: string }>;
+  openBatteryOptimizationSettings(): Promise<{ opened?: boolean; reason?: string }>;
+  openExactAlarmSettings(): Promise<Partial<HudExactAlarmSettingsResult>>;
   syncSchedule(options: {
     date?: string;
     courses?: HudCourse[];
     payload?: string;
     leadMinutes?: number;
   }): Promise<Partial<HudStatus>>;
-  showHudReminder(options: {
-    title: string;
-    body?: string;
-  }): Promise<Partial<HudReminderResult>>;
-  syncReminderCapsules(options: {
-    reminders: HudReminderCapsuleEntry[];
-  }): Promise<Partial<HudReminderCapsuleSyncResult>>;
   testCapsule(options?: { mode?: 'system' | 'custom' }): Promise<Partial<HudCapsuleTestResult>>;
+  getCapsuleDiagnostics(): Promise<Partial<CapsuleDiagnostics>>;
 }
 
 export const Hud = registerPlugin<OverlayPlugin>('Overlay');
@@ -177,9 +194,14 @@ export function createDefaultHudStatus(): HudStatus {
     platform: 'web',
     supported: false,
     overlayAllowed: false,
-    islandMode: 'system',
-    islandEnabled: false,
-    reminderEnabled: false,
+	islandMode: 'system',
+	islandEnabled: false,
+	islandStyle: 'classic',
+	accent: '#4F8CFF',
+	reminderEnabled: false,
+	notificationVibrationEnabled: false,
+	oem: 'other',
+    suggestCustomCapsule: false,
     prompted: false,
     needsOverlayPermission: false,
     leadMinutes: 10,
@@ -208,6 +230,16 @@ function toLeadMinutes(value: unknown, fallback = 10): number {
   return Math.max(0, Math.min(60, Math.round(value)));
 }
 
+function toText(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function toOem(value: unknown, fallback = 'other'): string {
+  if (typeof value !== 'string') return fallback;
+  const oem = value.trim().toLowerCase();
+  return oem || fallback;
+}
+
 /**
  * 归一化原生返回值：字段缺失/类型异常/旧版原生未实现新方法时都退化为安全默认值，
  * 避免 UI 因 `undefined` 崩溃。`platform` 由调用方决定（原生调用成功时强制 `'android'`）。
@@ -221,6 +253,10 @@ export function normalizeHudStatus(
     return { ...base, platform };
   }
   const islandMode: 'system' | 'custom' = raw.islandMode === 'custom' ? 'custom' : 'system';
+  const islandStyle: IslandStyleId =
+    raw.islandStyle === 'light' || raw.islandStyle === 'accent'
+      ? raw.islandStyle
+      : 'classic';
   const islandEnabled = toBoolean(raw.islandEnabled);
   const reminderEnabled = toBoolean(raw.reminderEnabled);
   const overlayAllowed = toBoolean(raw.overlayAllowed);
@@ -230,7 +266,13 @@ export function normalizeHudStatus(
     overlayAllowed,
     islandMode,
     islandEnabled,
+    islandStyle,
+    accent: toText(raw.accent, base.accent),
     reminderEnabled,
+	// 缺省/旧版原生未返回该字段时按「默认关闭」处理（与原生默认值一致）
+	notificationVibrationEnabled: raw.notificationVibrationEnabled === true,
+	oem: toOem(raw.oem),
+    suggestCustomCapsule: toBoolean(raw.suggestCustomCapsule),
     prompted: toBoolean(raw.prompted),
     needsOverlayPermission:
       typeof raw.needsOverlayPermission === 'boolean'
@@ -304,7 +346,7 @@ export async function requestOverlayPermission(): Promise<OverlayPermissionResul
 }
 
 /**
- * 保存「灵动岛」开关并立即生效，返回保存后的真实状态。
+ * 保存顶部胶囊开关并立即生效，返回保存后的真实状态。
  *
  * 开启时若没有悬浮权限：原生仍会保存开关（尊重用户意图），但不会显示任何窗口，
  * 返回状态里 `needsOverlayPermission=true`、`overlayAllowed=false`——
@@ -324,7 +366,7 @@ export async function setIslandEnabled(enabled: boolean): Promise<HudStatus> {
 }
 
 /**
- * 切换灵动岛呈现方式：`system`（系统实时胶囊，默认）或 `custom`（自定义悬浮胶囊）。
+ * 切换顶部胶囊呈现方式：`system`（系统实时胶囊，默认）或 `custom`（自定义悬浮胶囊）。
  * 只保存模式，不改变总开关；原生会按新模式决定是否需要悬浮窗权限并重启/停止服务。
  */
 export async function setHudIslandMode(mode: 'system' | 'custom'): Promise<HudStatus> {
@@ -364,10 +406,57 @@ export async function openHudLiveUpdateSettings(): Promise<{
 }
 
 /**
+ * 打开系统「电池优化」设置页（关闭对 ClassUp 的电池优化，减少提醒延迟/被杀）。
+ * 旧系统或打不开时返回 `{ opened:false }`，不抛错。
+ */
+export async function openHudBatteryOptimizationSettings(): Promise<{
+  opened: boolean;
+  reason?: string;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    return { opened: false, reason: 'unsupported' };
+  }
+  try {
+    const raw = await Hud.openBatteryOptimizationSettings();
+    const result: { opened: boolean; reason?: string } = {
+      opened: toBoolean(raw?.opened),
+    };
+    if (typeof raw?.reason === 'string' && raw.reason) result.reason = raw.reason;
+    return result;
+  } catch {
+    return { opened: false, reason: 'error' };
+  }
+}
+
+/**
+ * 打开系统「闹钟和提醒」（精确闹钟）设置页。
+ * Android 11 及以下无需该权限（原生会返回 opened=true / reason='not_required'）；
+ * 返回 `{ opened, exactAlarmAllowed }`，不抛错。
+ */
+export async function openHudExactAlarmSettings(): Promise<HudExactAlarmSettingsResult> {
+  const unsupported: HudExactAlarmSettingsResult = {
+    opened: false,
+    exactAlarmAllowed: false,
+    reason: 'unsupported',
+  };
+  if (!Capacitor.isNativePlatform()) return unsupported;
+  try {
+    const raw = await Hud.openExactAlarmSettings();
+    const result: HudExactAlarmSettingsResult = {
+      opened: toBoolean(raw?.opened) || raw?.reason === 'not_required',
+      exactAlarmAllowed: toBoolean(raw?.exactAlarmAllowed),
+    };
+    if (typeof raw?.reason === 'string' && raw.reason) result.reason = raw.reason;
+    return result;
+  } catch {
+    return { opened: false, exactAlarmAllowed: false, reason: 'error' };
+  }
+}
+
+/**
  * 保存「悬浮提醒」开关并立即生效，返回保存后的真实状态。
  *
- * 这个开关同时控制：课前 N 分钟的原生悬浮卡片、以及前端通过 `showHudReminder`
- * 显式弹出的自定义时间提醒。
+ * 这个开关控制课前 N 分钟的原生悬浮卡片。
  */
 export async function setReminderEnabled(enabled: boolean): Promise<HudStatus> {
   const value = !!enabled;
@@ -380,6 +469,58 @@ export async function setReminderEnabled(enabled: boolean): Promise<HudStatus> {
   } catch {
     return normalizeHudStatus({ platform: 'android', reminderEnabled: value }, 'android');
   }
+}
+
+/**
+ * 保存全局「通知震动」开关（默认关闭），返回保存后的真实状态。
+ * 更新摘要、课程胶囊/悬浮提醒均受控；关闭后全部不震动。
+ */
+export async function setHudNotificationVibrationEnabled(enabled: boolean): Promise<HudStatus> {
+	const value = !!enabled;
+	if (!Capacitor.isNativePlatform()) {
+		return {
+			...createDefaultHudStatus(),
+			notificationVibrationEnabled: value,
+		};
+	}
+	try {
+		const raw = await Hud.setNotificationVibrationEnabled({ enabled: value });
+		return normalizeHudStatus({ ...raw, platform: 'android' }, 'android');
+	} catch {
+		return normalizeHudStatus(
+			{ platform: 'android', notificationVibrationEnabled: value },
+			'android',
+		);
+	}
+}
+
+/** 保存创意工坊的「顶部胶囊样式」（仅自定义悬浮胶囊；系统胶囊不受影响）。 */
+export async function setHudIslandStyle(style: IslandStyleId): Promise<HudStatus> {
+	const value: IslandStyleId =
+		style === 'light' || style === 'accent' ? style : 'classic';
+	if (!Capacitor.isNativePlatform()) {
+		return { ...createDefaultHudStatus(), islandStyle: value };
+	}
+	try {
+		const raw = await Hud.setIslandStyle({ style: value });
+		return normalizeHudStatus({ ...raw, platform: 'android' }, 'android');
+	} catch {
+		return normalizeHudStatus({ platform: 'android', islandStyle: value }, 'android');
+	}
+}
+
+/** 把 App 当前主题色同步给原生，供「主题色顶部胶囊」使用；浏览器/失败时静默忽略。 */
+export async function setHudAccent(color: string): Promise<HudStatus> {
+	const value = /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#4F8CFF';
+	if (!Capacitor.isNativePlatform()) {
+		return { ...createDefaultHudStatus(), accent: value };
+	}
+	try {
+		const raw = await Hud.setAccent({ color: value });
+		return normalizeHudStatus({ ...raw, platform: 'android' }, 'android');
+	} catch {
+		return normalizeHudStatus({ platform: 'android', accent: value }, 'android');
+	}
 }
 
 /**
@@ -422,79 +563,10 @@ export async function syncHudSchedule(payload: HudSchedulePayload): Promise<HudS
   }
 }
 
-/**
- * 让原生立刻弹一张悬浮提醒卡片（自定义时间提醒到点、课前提醒的 JS 侧触发）。
- *
- * - 卡片显示标题 + 副标题，带「知道了」「打开 App」按钮，可拖动，约 12 秒自动消失；
- * - 同一时间只显示一条，其余排队依次播放；
- * - 没有悬浮权限时返回 `{ shown: false, needsOverlayPermission: true }`，不会抛错。
- */
-export async function showHudReminder(options: {
-  title: string;
-  body?: string;
-}): Promise<HudReminderResult> {
-  const title = typeof options?.title === 'string' ? options.title.trim() : '';
-  const unsupported: HudReminderResult = {
-    shown: false,
-    needsOverlayPermission: false,
-    reason: 'unsupported',
-  };
-  if (!title) {
-    return { shown: false, needsOverlayPermission: false, reason: 'no_title' };
-  }
-  if (!Capacitor.isNativePlatform()) return unsupported;
-  try {
-    const raw = await Hud.showHudReminder({
-      title,
-      body: typeof options?.body === 'string' ? options.body : '',
-    });
-    const result: HudReminderResult = {
-      shown: toBoolean(raw?.shown),
-      needsOverlayPermission: toBoolean(raw?.needsOverlayPermission),
-    };
-    if (typeof raw?.reason === 'string' && raw.reason) result.reason = raw.reason;
-    return result;
-  } catch {
-    return { shown: false, needsOverlayPermission: false, reason: 'error' };
-  }
-}
-
 function toCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? Math.floor(value)
     : 0;
-}
-
-/**
- * 把自定义时间提醒列表同步给原生：到点时仍由系统通知提醒，同时若已开启胶囊/悬浮提醒，
- * 原生会在系统胶囊或悬浮卡片中一并展示。
- *
- * - 浏览器/非原生环境直接返回 `{ scheduled: 0, nextTriggerAt: 0 }`；
- * - 传空数组表示清空原生已排程的提醒（删除最后一条提醒时使用）；
- * - 原生调用失败或旧版原生未实现该方法时返回默认值，**不会 throw**。
- */
-export async function syncHudReminderCapsules(
-  reminders: HudReminderCapsuleEntry[],
-): Promise<HudReminderCapsuleSyncResult> {
-  const empty: HudReminderCapsuleSyncResult = { scheduled: 0, nextTriggerAt: 0 };
-  if (!Capacitor.isNativePlatform()) return empty;
-  const entries: HudReminderCapsuleEntry[] = (Array.isArray(reminders) ? reminders : [])
-    .filter((item): item is HudReminderCapsuleEntry => !!item && typeof item.id === 'string' && !!item.id)
-    .map((item) => ({
-      id: item.id,
-      title: typeof item.title === 'string' ? item.title : '',
-      datetime: typeof item.datetime === 'string' ? item.datetime : '',
-      repeat: item.repeat === 'daily' || item.repeat === 'weekly' ? item.repeat : 'none',
-    }));
-  try {
-    const raw = await Hud.syncReminderCapsules({ reminders: entries });
-    return {
-      scheduled: toCount(raw?.scheduled),
-      nextTriggerAt: toEpoch(raw?.nextTriggerAt),
-    };
-  } catch {
-    return empty;
-  }
 }
 
 /**
@@ -543,5 +615,103 @@ export async function testHudCapsule(
       liveUpdateSupported: false,
       notificationsEnabled: false,
     };
+  }
+}
+
+/** 创建诊断默认值（浏览器/旧版原生/调用失败时使用；不会 throw）。 */
+export function createDefaultCapsuleDiagnostics(): CapsuleDiagnostics {
+  return {
+    sdkInt: 0,
+    androidVersion: '',
+    manufacturer: '',
+    brand: '',
+    model: '',
+    oem: 'other',
+    notificationsEnabled: false,
+    liveUpdateSupported: false,
+    promotedAllowed: false,
+    overlayAllowed: false,
+    exactAlarmAllowed: false,
+    batteryOptimizationIgnored: false,
+    islandEnabled: false,
+    islandMode: 'system',
+    reminderEnabled: false,
+    serviceRunning: false,
+    liveUpdateActive: false,
+    islandVisible: false,
+    suggestCustomCapsule: false,
+  };
+}
+
+function normalizeCapsuleDiagnostics(raw: Partial<CapsuleDiagnostics> | null | undefined): CapsuleDiagnostics {
+  const base = createDefaultCapsuleDiagnostics();
+  if (!raw || typeof raw !== 'object') return base;
+  const islandMode: 'system' | 'custom' = raw.islandMode === 'custom' ? 'custom' : 'system';
+  return {
+    sdkInt: toCount(raw.sdkInt),
+    androidVersion: toText(raw.androidVersion),
+    manufacturer: toText(raw.manufacturer),
+    brand: toText(raw.brand),
+    model: toText(raw.model),
+    oem: toOem(raw.oem),
+    notificationsEnabled: toBoolean(raw.notificationsEnabled),
+    liveUpdateSupported: toBoolean(raw.liveUpdateSupported),
+    promotedAllowed: toBoolean(raw.promotedAllowed),
+    overlayAllowed: toBoolean(raw.overlayAllowed),
+    exactAlarmAllowed: toBoolean(raw.exactAlarmAllowed),
+    batteryOptimizationIgnored: toBoolean(raw.batteryOptimizationIgnored),
+    islandEnabled: toBoolean(raw.islandEnabled),
+    islandMode,
+    reminderEnabled: toBoolean(raw.reminderEnabled),
+    serviceRunning: toBoolean(raw.serviceRunning),
+    liveUpdateActive: toBoolean(raw.liveUpdateActive),
+    islandVisible: toBoolean(raw.islandVisible),
+    suggestCustomCapsule: toBoolean(raw.suggestCustomCapsule),
+  };
+}
+
+/**
+ * 读取胶囊/提醒权限与运行状态快照（用于「胶囊诊断」页与提醒权限检查条）。
+ * 浏览器/非原生环境、旧版原生未实现或调用失败时返回安全默认值，**不会 throw**。
+ */
+export async function getCapsuleDiagnostics(): Promise<CapsuleDiagnostics> {
+  if (!Capacitor.isNativePlatform()) return createDefaultCapsuleDiagnostics();
+  try {
+    const raw = await Hud.getCapsuleDiagnostics();
+    return normalizeCapsuleDiagnostics(raw);
+  } catch {
+    return createDefaultCapsuleDiagnostics();
+  }
+}
+
+const OEM_LABELS: Record<string, string> = {
+  oneplus: '一加',
+  oppo: 'OPPO / realme',
+  xiaomi: '小米 / Redmi',
+  vivo: 'vivo / iQOO',
+  honor: '荣耀',
+  huawei: '华为',
+  samsung: '三星',
+  google: 'Google',
+  other: '其他',
+};
+
+/** 设备厂商显示名（用于诊断页与 OEM 提示）。 */
+export function hudOemLabel(oem: string): string {
+  const key = typeof oem === 'string' ? oem.trim().toLowerCase() : '';
+  return OEM_LABELS[key] ?? (key || '其他');
+}
+
+/**
+ * 胶囊模式显示名：system / custom / notification。
+ */
+export function hudModeLabel(mode: string): string {
+  switch ((mode || '').trim().toLowerCase()) {
+    case 'system':
+      return '系统胶囊';
+    case 'custom':
+      return '自定义悬浮';
+    default:
+      return mode || '未知';
   }
 }

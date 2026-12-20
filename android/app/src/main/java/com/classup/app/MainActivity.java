@@ -1,5 +1,9 @@
 package com.classup.app;
 
+import android.app.AlarmManager;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;
@@ -24,6 +28,8 @@ import com.getcapacitor.BridgeActivity;
  *   <li>{@link UpdateNotifyPlugin}：后台检查 GitHub 新版本并发送摘要通知。</li>
  *   <li>{@link OverlayPlugin}：悬浮窗提醒与「灵动岛」胶囊的开关/授权/课表同步。</li>
  *   <li>{@link OpenExternalPlugin}：用系统浏览器打开更新 Release / APK 下载页。</li>
+ *   <li>{@link ClipboardPlugin}：原生写入剪贴板（复制提取码/分享内容等）。</li>
+ *   <li>{@link WorkshopPlugin}：创意工坊（桌面图标预设切换）。</li>
  * </ul>
  * 这些类都带 {@code @CapacitorPlugin}，由 Capacitor 的 consumer ProGuard 规则保留，
  * release 混淆后方法名仍可被反射调用（见 {@code android/app/build.gradle} 的压缩配置）。</p>
@@ -35,9 +41,11 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        // 必须在 super.onCreate() 前完成注册，Bridge 初始化后才能建立 JS → 原生映射。
-        registerPlugin(JwxtImportPlugin.class);
+	protected void onCreate(Bundle savedInstanceState) {
+		// 必须在 super.onCreate() 前完成注册，Bridge 初始化后才能建立 JS → 原生映射。
+		cleanupRemovedReminderFeature();
+		WorkshopPlugin.ensureLauncherIcon(this);
+		registerPlugin(JwxtImportPlugin.class);
         registerPlugin(ScheduleWidgetPlugin.class);
         registerPlugin(ShareTimetablePlugin.class);
         registerPlugin(QrScanPlugin.class);
@@ -45,8 +53,52 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UpdateNotifyPlugin.class);
         registerPlugin(OverlayPlugin.class);
         registerPlugin(OpenExternalPlugin.class);
+		registerPlugin(ClipboardPlugin.class);
+		registerPlugin(WorkshopPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+    }
+
+    /**
+     * 时间提醒功能已移除：清理旧版本可能留下的提醒闹钟、SharedPreferences 与通知渠道，
+     * 避免升级后系统通知设置里继续出现「课程提醒」。只清理旧功能专用数据，不影响 HUD/更新通知。
+     */
+    private void cleanupRemovedReminderFeature() {
+        try {
+            Intent oldIntent = new Intent("com.classup.app.action.REMINDER_CAPSULE_ALARM");
+            oldIntent.setClassName(getPackageName(), "com.classup.app.ReminderCapsuleScheduler$Receiver");
+            PendingIntent oldPending = PendingIntent.getBroadcast(
+                this,
+                0x52454D41,
+                oldIntent,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+            );
+            if (oldPending != null) {
+                AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (alarmManager != null) {
+                    alarmManager.cancel(oldPending);
+                }
+                oldPending.cancel();
+            }
+            getSharedPreferences("classup_reminder_capsules", Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply();
+            NotificationManager notificationManager =
+                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (notificationManager != null) {
+                for (String channelId : new String[] {
+                    "classup-reminders",
+                    "classup-reminders-v2",
+                    "classup-reminders-silent",
+                    "classup-reminders-silent-v2",
+                }) {
+                    notificationManager.deleteNotificationChannel(channelId);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 清历史数据失败不应影响启动
+        }
     }
 
     @Override

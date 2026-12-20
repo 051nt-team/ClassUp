@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 
 import com.getcapacitor.JSObject;
@@ -90,8 +91,16 @@ final class OverlayScheduler {
      * - {@link #MODE_CUSTOM}：旧版自定义顶部悬浮胶囊（需要悬浮窗权限，兼容旧系统/不支持的机型）。
      */
     static final String KEY_ISLAND_MODE = "island_mode";
-    static final String MODE_SYSTEM = "system";
-    static final String MODE_CUSTOM = "custom";
+	static final String MODE_SYSTEM = "system";
+	static final String MODE_CUSTOM = "custom";
+	/** 自定义悬浮胶囊的视觉风格（创意工坊）；系统胶囊由系统渲染，不受此设置影响。 */
+	static final String KEY_ISLAND_STYLE = "island_style";
+	static final String ISLAND_STYLE_CLASSIC = "classic";
+	static final String ISLAND_STYLE_LIGHT = "light";
+	static final String ISLAND_STYLE_ACCENT = "accent";
+	/** App 主题色（用于「主题色灵动岛」）；由前端 setAccent 同步。 */
+	static final String KEY_ACCENT = "accent";
+	static final String DEFAULT_ACCENT = "#4F8CFF";
     static final String KEY_REMINDER_ENABLED = "reminder_enabled";
     /** 首次使用询问是否已经弹过（首次询问只弹一次）。 */
     static final String KEY_PROMPTED = "prompted";
@@ -160,16 +169,168 @@ final class OverlayScheduler {
         return prefs(context).getBoolean(KEY_REMINDER_ENABLED, false);
     }
 
+    /**
+     * 把 {@link Build#MANUFACTURER} / {@link Build#BRAND} 归一为有限的 OEM 分类：
+     * {@code oneplus / oppo / xiaomi / vivo / honor / huawei / samsung / google / other}。
+     *
+     * <p>只做小写子串匹配，不依赖任何厂商 SDK：oneplus 优先于 oppo（一加与 OPPO 同源，
+     * 但品类不同）；realme 归入 oppo；redmi 归入 xiaomi；iqoo 归入 vivo。模拟器
+     * （Google / generic / unknown）落为 google 或 other。</p>
+     */
+    static String oem() {
+        String manufacturer;
+        String brand;
+        try {
+            manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT);
+            brand = Build.BRAND == null ? "" : Build.BRAND.toLowerCase(java.util.Locale.ROOT);
+        } catch (Throwable ignored) {
+            return "other";
+        }
+        String probe = manufacturer + " " + brand;
+        if (probe.contains("oneplus")) {
+            return "oneplus";
+        }
+        if (probe.contains("oppo") || probe.contains("realme")) {
+            return "oppo";
+        }
+        if (probe.contains("xiaomi") || probe.contains("redmi")) {
+            return "xiaomi";
+        }
+        if (probe.contains("vivo") || probe.contains("iqoo")) {
+            return "vivo";
+        }
+        if (probe.contains("honor")) {
+            return "honor";
+        }
+        if (probe.contains("huawei")) {
+            return "huawei";
+        }
+        if (probe.contains("samsung")) {
+            return "samsung";
+        }
+        if (probe.contains("google")) {
+            return "google";
+        }
+        return "other";
+    }
+
+    /** 会受限系统胶囊能力影响、但普遍支持或可回退到自定义悬浮卡片的 OEM。 */
+    static boolean isCustomCapsuleFriendlyOem(String oem) {
+        if (oem == null) {
+            return false;
+        }
+        return (
+            "oneplus".equals(oem) ||
+            "oppo".equals(oem) ||
+            "xiaomi".equals(oem) ||
+            "vivo".equals(oem) ||
+            "honor".equals(oem) ||
+            "huawei".equals(oem) ||
+            "samsung".equals(oem)
+        );
+    }
+
+    /**
+     * 是否建议优先使用自定义悬浮胶囊/悬浮卡片，而不是系统实时胶囊：
+     * <ul>
+     *   <li>API &lt; 36：没有系统 Live Updates 通道；</li>
+     *   <li>系统未允许发布推广型常驻通知（{@link #canPostPromotedNotifications}）；</li>
+     *   <li>OEM 属于 oneplus / oppo(realme) / xiaomi(redmi) / vivo(iqoo) / honor / huawei / samsung
+     *       —— 这些厂商对第三方推广型通知/流体云的放行不稳定，优先自定义悬浮更可靠。</li>
+     * </ul>
+     * Google（含模拟器）且允许 promoted 时返回 false：系统胶囊可用，无需悬浮窗。
+     */
+    static boolean suggestCustomCapsule(Context context) {
+        try {
+            if (Build.VERSION.SDK_INT < 36) {
+                return true;
+            }
+            if (!canPostPromotedNotifications(context)) {
+                return true;
+            }
+            return isCustomCapsuleFriendlyOem(oem());
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /** 是否已忽略电池优化（只读查询；不申请 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 权限）。 */
+    static boolean isIgnoringBatteryOptimizations(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            PowerManager powerManager =
+                (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return powerManager != null && powerManager.isIgnoringBatteryOptimizations(context.getPackageName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /** 读取灵动岛模式；未知/旧值一律按系统胶囊处理（1.4.0 之前没有该字段）。 */
     static String islandMode(Context context) {
         String mode = prefs(context).getString(KEY_ISLAND_MODE, MODE_SYSTEM);
         return MODE_CUSTOM.equals(mode) ? MODE_CUSTOM : MODE_SYSTEM;
     }
 
-    static void setIslandMode(Context context, String mode) {
-        String value = MODE_CUSTOM.equals(mode) ? MODE_CUSTOM : MODE_SYSTEM;
-        prefs(context).edit().putString(KEY_ISLAND_MODE, value).apply();
-    }
+static void setIslandMode(Context context, String mode) {
+String value = MODE_CUSTOM.equals(mode) ? MODE_CUSTOM : MODE_SYSTEM;
+prefs(context).edit().putString(KEY_ISLAND_MODE, value).apply();
+}
+
+/** 读取自定义悬浮胶囊风格；未知/旧值回退经典深色。 */
+static String islandStyle(Context context) {
+if (context == null) {
+return ISLAND_STYLE_CLASSIC;
+}
+try {
+	String style = prefs(context).getString(KEY_ISLAND_STYLE, ISLAND_STYLE_CLASSIC);
+	if (ISLAND_STYLE_LIGHT.equals(style) || ISLAND_STYLE_ACCENT.equals(style)) {
+		return style;
+}
+} catch (Throwable ignored) {
+// 回退默认
+}
+return ISLAND_STYLE_CLASSIC;
+}
+
+static void setIslandStyle(Context context, String style) {
+if (context == null) {
+return;
+}
+	String value = ISLAND_STYLE_CLASSIC;
+	if (ISLAND_STYLE_LIGHT.equals(style) || ISLAND_STYLE_ACCENT.equals(style)) {
+		value = style;
+	}
+	prefs(context).edit().putString(KEY_ISLAND_STYLE, value).apply();
+}
+
+/** App 主题色（#RRGGBB），用于「主题色灵动岛」；异常/旧值回退默认蓝。 */
+static String accent(Context context) {
+	if (context == null) {
+		return DEFAULT_ACCENT;
+	}
+	try {
+		String value = prefs(context).getString(KEY_ACCENT, DEFAULT_ACCENT);
+		if (value != null && value.matches("#[0-9a-fA-F]{6}")) {
+			return value;
+		}
+	} catch (Throwable ignored) {
+		// 回退默认
+	}
+	return DEFAULT_ACCENT;
+}
+
+static void setAccent(Context context, String color) {
+	if (context == null) {
+		return;
+	}
+	String value = color != null && color.matches("#[0-9a-fA-F]{6}")
+		? color
+		: DEFAULT_ACCENT;
+	prefs(context).edit().putString(KEY_ACCENT, value).apply();
+}
 
     /** 是否有任一能力需要悬浮窗权限：课前悬浮提醒或「自定义悬浮胶囊」模式。 */
     static boolean needsOverlayPermission(Context context) {
@@ -434,8 +595,11 @@ final class OverlayScheduler {
         result.put("supported", supported);
         result.put("overlayAllowed", overlayAllowed);
         result.put("islandEnabled", islandEnabled);
-        result.put("reminderEnabled", reminderEnabled);
-        result.put("islandMode", islandMode(context));
+	result.put("reminderEnabled", reminderEnabled);
+	result.put("notificationVibrationEnabled", NotificationVibration.isEnabled(context));
+	result.put("islandMode", islandMode(context));
+	result.put("islandStyle", islandStyle(context));
+	result.put("accent", accent(context));
         result.put("prompted", prefs.getBoolean(KEY_PROMPTED, false));
         // 只有「课前悬浮提醒」或「自定义悬浮胶囊」需要悬浮窗权限；系统胶囊模式不需要。
         result.put(
@@ -459,7 +623,89 @@ final class OverlayScheduler {
         // 不同 OEM（如一加流体云等）是否把该通知显示为系统胶囊由厂商决定。
         result.put("liveUpdateSupported", Build.VERSION.SDK_INT >= 36);
         result.put("promotedAllowed", canPostPromotedNotifications(context));
+        result.put("oem", oem());
+        result.put("suggestCustomCapsule", suggestCustomCapsule(context));
         return result;
+    }
+
+    /**
+     * 打开系统「电池优化」设置页（应用列表），失败时回退到本应用详情页。
+     * 返回 {@code {opened, reason?}}；不申请 {@code REQUEST_IGNORE_BATTERY_OPTIMIZATIONS} 权限，
+     * 由用户在系统页面自行把本应用设为「不优化」。
+     */
+    static JSObject openBatteryOptimizationSettings(Context context) {
+        JSObject result = new JSObject();
+        result.put("opened", false);
+        if (context == null) {
+            result.put("reason", "no_context");
+            return result;
+        }
+        String packageUri = "package:" + context.getPackageName();
+        try {
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            result.put("opened", true);
+            return result;
+        } catch (Exception noBatteryPage) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse(packageUri));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(fallback);
+                result.put("opened", true);
+                result.put("reason", "app_details");
+                return result;
+            } catch (Exception error) {
+                result.put("opened", false);
+                result.put("reason", "no_settings_activity");
+                return result;
+            }
+        }
+    }
+
+    /**
+     * 打开系统「闹钟和提醒」（精确闹钟）授权页。Android 12+ 使用
+     * {@code ACTION_REQUEST_SCHEDULE_EXACT_ALARM + package:}；页面不存在时回退应用详情页。
+     * 返回 {@code {opened, exactAlarmAllowed, reason?}}；Android 11 及以下无需授权。
+     */
+    static JSObject openExactAlarmSettings(Context context) {
+        JSObject result = new JSObject();
+        boolean allowed = WidgetRefreshScheduler.canScheduleExactAlarms(context);
+        result.put("exactAlarmAllowed", allowed);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            result.put("opened", false);
+            result.put("reason", "not_required");
+            return result;
+        }
+        if (context == null) {
+            result.put("opened", false);
+            result.put("reason", "no_context");
+            return result;
+        }
+        String packageUri = "package:" + context.getPackageName();
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+            intent.setData(Uri.parse(packageUri));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            result.put("opened", true);
+            return result;
+        } catch (Exception noExactAlarmPage) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse(packageUri));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(fallback);
+                result.put("opened", true);
+                result.put("reason", "app_details");
+                return result;
+            } catch (Exception error) {
+                result.put("opened", false);
+                result.put("reason", "no_settings_activity");
+                return result;
+            }
+        }
     }
 
     /**

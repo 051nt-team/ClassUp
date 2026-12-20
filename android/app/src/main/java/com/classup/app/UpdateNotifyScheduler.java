@@ -63,8 +63,8 @@ import javax.net.ssl.SSLException;
  * GET 加一次 JSON 解析，平台 API 完全够用；代价是手写读流与字段容错（见 {@link #readBody}、
  * {@link #parseRelease}），代码量比 OkHttp 多一点，但依赖数为 0，便于审计和长期维护。</p>
  *
- * <p><b>网络与隐私边界：</b>只访问 {@link #API_URL} 一个固定地址（不接受任何外部传入的 URL），
- * 只带一个 {User-Agent} 头（用于遵守 GitHub API 的 UA 要求，其中只含版本号），不发送任何账号、
+ * <p><b>网络与隐私边界：</b>只访问 {@link #API_URL} 与限流兜底 {@link #ATOM_URL} 两个固定地址
+ * （不接受任何外部传入的 URL），只带一个 {User-Agent} 头（其中只含版本号），不发送任何账号、
  * 设备或课表数据，不保存响应正文。日志只记录阶段与异常类名（例如 {@code "check failed:
  * UnknownHostException"}），绝不打印响应内容或 URL 之外的信息。</p>
  *
@@ -102,6 +102,8 @@ final class UpdateNotifyScheduler {
     static final String KEY_LAST_ERROR = "lastError";
     static final String KEY_LAST_NOTIFIED_VERSION = "lastNotifiedVersion";
     static final String KEY_LAST_RESULT_VERSION = "lastResultVersion";
+    /** 「忽略此版本」：该版本不再发后台通知，出现更新版本后仍会通知 */
+    static final String KEY_IGNORED_VERSION = "ignoredVersion";
     /** GitHub 403/429 限流后的退避截止时间（epoch 毫秒） */
     static final String KEY_BACKOFF_UNTIL = "backoffUntil";
 
@@ -123,8 +125,14 @@ final class UpdateNotifyScheduler {
     /** 退避上限 6 小时，避免异常响应头造成长期不检查 */
     private static final long RATE_LIMIT_MAX_BACKOFF_MS = 6 * 60 * 60 * 1000L;
 
-    /** GitHub 官方接口；固定常量，插件不接收外部 URL，避免被复用时变成任意请求器。 */
-    static final String API_URL = "https://api.github.com/repos/051nt-team/ClassUp/releases/latest";
+	/** GitHub 官方接口；固定常量，插件不接收外部 URL，避免被复用时变成任意请求器。 */
+	static final String API_URL = "https://api.github.com/repos/051nt-team/ClassUp/releases/latest";
+	/**
+	 * GitHub Releases Atom 订阅：不消耗 API 配额，作为 API 被 403/429 限流时的只读兜底。
+	 * 只用于获取最新版本号/标题/摘要/发布页，不含 APK 资产直链（前端模态会提示前往 Release）。
+	 */
+	static final String ATOM_URL = "https://github.com/051nt-team/ClassUp/releases.atom";
+	private static final String RELEASES_PAGE_URL = "https://github.com/051nt-team/ClassUp/releases";
 
     /** 手动 checkNow 连接/读取超时；广播 Receiver 模式使用更短的硬预算避免触发 10s Broadcast ANR。 */
     private static final int TIMEOUT_MS = 10_000;
@@ -144,7 +152,11 @@ final class UpdateNotifyScheduler {
     /** 排程保护：任何情况下不要把触发时间设到「现在或过去」，否则会形成紧密重排循环。 */
     private static final long MIN_TRIGGER_GUARD_MS = 30 * 1000L;
 
-    static final String CHANNEL_ID = "classup-updates";
+	/**
+	 * 更新摘要渠道（1.5.0 起 v2）：渠道本身不振动，由全局「通知震动」通过原生 Vibrator 控制；
+	 * 使用新 id 是为了绕过旧渠道已固化的振动设置，保证关闭全局震动后更新通知也不再震动。
+	 */
+	static final String CHANNEL_ID = "classup-updates-v2";
     private static final int NOTIFICATION_ID = 0x554E4F54; // "UNOT"
 
     /** 固定 requestCode：同一个 PendingIntent（FLAG_UPDATE_CURRENT）重设即替换旧闹钟，不会叠加。 */
@@ -165,7 +177,16 @@ final class UpdateNotifyScheduler {
     );
     private static final Pattern MD_UNDERSCORE = Pattern.compile("_([^_\\n]{1,80})_");
     private static final Pattern MD_SYMBOLS = Pattern.compile("[*`#~]+");
-    private static final Pattern WHITESPACE = Pattern.compile("[\\s\\u00a0]+");
+	private static final Pattern WHITESPACE = Pattern.compile("[\\s\\u00a0]+");
+	private static final Pattern ATOM_ENTRY = Pattern.compile("(?is)<entry\\b[^>]*>(.*?)</entry>");
+	private static final Pattern ATOM_TITLE = Pattern.compile("(?is)<title[^>]*>(.*?)</title>");
+	private static final Pattern ATOM_LINK = Pattern.compile(
+		"(?is)<link[^>]*rel=[\"']alternate[\"'][^>]*href=[\"']([^\"']+)[\"']"
+	);
+	private static final Pattern ATOM_CONTENT = Pattern.compile(
+		"(?is)<content\\b[^>]*>(.*?)</content>"
+	);
+	private static final Pattern XML_ENTITY = Pattern.compile("&(#x[0-9a-fA-F]+|#\\d+|lt|gt|quot|apos|amp);");
 
     private UpdateNotifyScheduler() {}
 
@@ -250,7 +271,8 @@ final class UpdateNotifyScheduler {
         Context context,
         String currentVersion,
         Boolean enabled,
-        Integer intervalHours
+        Integer intervalHours,
+        String ignoredVersion
     ) {
         boolean wasEnabled = isEnabled(context);
         int previousInterval = intervalHours(context);
@@ -264,6 +286,9 @@ final class UpdateNotifyScheduler {
         }
         if (intervalHours != null) {
             editor.putInt(KEY_INTERVAL_HOURS, normalizeIntervalHours(intervalHours.intValue()));
+        }
+        if (ignoredVersion != null) {
+            editor.putString(KEY_IGNORED_VERSION, ignoredVersion.trim());
         }
         editor.apply();
 
@@ -529,6 +554,11 @@ final class UpdateNotifyScheduler {
                 return result;
             }
 
+            String ignoredVersion = prefs.getString(KEY_IGNORED_VERSION, "");
+            if (release.version.equals(ignoredVersion)) {
+                Log.d(TAG, "check done: ignored version");
+                return result;
+            }
             String notifiedVersion = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
             if (release.version.equals(notifiedVersion)) {
                 Log.d(TAG, "check done: already notified");
@@ -608,9 +638,20 @@ final class UpdateNotifyScheduler {
             connection.setRequestProperty("Cache-Control", "no-cache");
 
             int status = connection.getResponseCode();
-            if (status == 429 || (status == 403 && isRateLimitResponse(connection))) {
-                throw new RateLimitFailure(statusError(status), rateLimitRetryAt(connection));
-            }
+		if (status == 403 || status == 429) {
+			// API 限流（GitHub 未认证 60 次/小时）时，改用不消耗 API 配额的 Releases Atom 订阅。
+			// 若兜底也失败，仍按原限流错误返回，前端/后台会显示冷却时间，不会误报已是最新。
+			RateLimitFailure limit = new RateLimitFailure(
+				statusError(status),
+				rateLimitRetryAt(connection)
+			);
+			try {
+				return fetchLatestReleaseFromAtom(context, connectTimeoutMs, readTimeoutMs, activeConnectionRef);
+			} catch (Exception atomError) {
+				Log.w(TAG, "atom fallback failed: " + atomError.getClass().getSimpleName());
+				throw limit;
+			}
+		}
             if (status != 200) {
                 throw new CheckFailure(statusError(status));
             }
@@ -630,10 +671,137 @@ final class UpdateNotifyScheduler {
                     // 忽略。
                 }
             }
-        }
-    }
+	}
+}
 
-    private static boolean isRateLimitResponse(HttpURLConnection connection) {
+/**
+ * 从 GitHub Releases Atom 订阅读取最新 Release：不消耗 API 配额，不解析资产直链。
+ * 只接受 Atom 中第一个 entry（GitHub 按发布时间倒序），失败抛异常由调用方决定是否回退限流错误。
+ */
+private static ReleaseInfo fetchLatestReleaseFromAtom(
+	Context context,
+	int connectTimeoutMs,
+	int readTimeoutMs,
+	AtomicReference<HttpURLConnection> activeConnectionRef
+) throws Exception {
+	String current = currentVersion(context);
+	String userAgent = current.isEmpty()
+		? "ClassUp (Android)"
+		: "ClassUp/" + current + " (Android)";
+	HttpURLConnection connection = null;
+	try {
+		URL url = URI.create(ATOM_URL).toURL();
+		connection = (HttpURLConnection) url.openConnection();
+		if (activeConnectionRef != null) {
+			activeConnectionRef.set(connection);
+		}
+		connection.setRequestMethod("GET");
+		connection.setConnectTimeout(connectTimeoutMs);
+		connection.setReadTimeout(readTimeoutMs);
+		connection.setUseCaches(false);
+		connection.setInstanceFollowRedirects(true);
+		connection.setRequestProperty("User-Agent", userAgent);
+		connection.setRequestProperty("Accept", "application/atom+xml, application/xml;q=0.9");
+		connection.setRequestProperty("Cache-Control", "no-cache");
+		int status = connection.getResponseCode();
+		if (status != 200) {
+			throw new CheckFailure("Atom HTTP " + status);
+		}
+		String body;
+		try (InputStream input = connection.getInputStream()) {
+			body = readBody(input);
+		}
+		return parseAtomRelease(body);
+	} finally {
+		if (activeConnectionRef != null) {
+			activeConnectionRef.compareAndSet(connection, null);
+		}
+		if (connection != null) {
+			try {
+				connection.disconnect();
+			} catch (Exception ignored) {
+				// 忽略。
+			}
+		}
+	}
+}
+
+/** 解析 Atom XML 的第一个 entry（固定只来自 ATOM_URL）。 */
+private static ReleaseInfo parseAtomRelease(String xml) throws Exception {
+	Matcher entryMatcher = ATOM_ENTRY.matcher(xml == null ? "" : xml);
+	if (!entryMatcher.find()) {
+		throw new CheckFailure("Atom 中未找到 Release");
+	}
+	String entry = entryMatcher.group(1);
+	String title = extractAtomTag(entry, ATOM_TITLE);
+	String htmlUrl = extractAtomTag(entry, ATOM_LINK);
+	String content = extractAtomTag(entry, ATOM_CONTENT);
+	String version = extractVersion(title);
+	if (version.isEmpty()) {
+		version = extractVersion(htmlUrl);
+	}
+	if (version.isEmpty()) {
+		throw new CheckFailure("Atom 版本号无法识别");
+	}
+	if (!htmlUrl.startsWith("https://github.com/")) {
+		htmlUrl = RELEASES_PAGE_URL;
+	}
+	String name = title == null || title.trim().isEmpty() ? ("ClassUp v" + version) : title.trim();
+	String summarySource = unescapeXmlEntities(content == null ? "" : content);
+	String summary = plainSummary(summarySource, name);
+	Log.d(TAG, "release from atom: " + version);
+	return new ReleaseInfo(version, name, summary, htmlUrl, false);
+}
+
+private static String extractAtomTag(String block, Pattern pattern) {
+	if (block == null) {
+		return "";
+	}
+	Matcher matcher = pattern.matcher(block);
+	if (!matcher.find()) {
+		return "";
+	}
+	String value = matcher.group(1);
+	return value == null ? "" : value.trim();
+}
+
+/** 解码 Atom content 中的 XML 转义字符（&lt;p&gt; 等），再由 plainSummary 去掉 HTML 标签。 */
+private static String unescapeXmlEntities(String text) {
+	if (text == null || text.indexOf('&') < 0) {
+		return text == null ? "" : text;
+	}
+	Matcher matcher = XML_ENTITY.matcher(text);
+	StringBuffer out = new StringBuffer();
+	while (matcher.find()) {
+		String entity = matcher.group(1);
+		String replacement;
+		if ("lt".equals(entity)) {
+			replacement = "<";
+		} else if ("gt".equals(entity)) {
+			replacement = ">";
+		} else if ("quot".equals(entity)) {
+			replacement = "\"";
+		} else if ("apos".equals(entity)) {
+			replacement = "'";
+		} else if ("amp".equals(entity)) {
+			replacement = "&";
+		} else {
+			try {
+				int codePoint = entity.startsWith("#x") || entity.startsWith("#X")
+					? Integer.parseInt(entity.substring(2), 16)
+					: Integer.parseInt(entity.substring(1));
+				replacement = new String(Character.toChars(codePoint));
+			} catch (Exception error) {
+				replacement = matcher.group(0);
+			}
+		}
+		matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
+	}
+	matcher.appendTail(out);
+	return out.toString();
+}
+
+private static boolean isRateLimitResponse(HttpURLConnection connection) {
         String retryAfter = connection.getHeaderField("Retry-After");
         if (retryAfter != null && !retryAfter.trim().isEmpty()) {
             return true;
@@ -908,13 +1076,14 @@ final class UpdateNotifyScheduler {
             return false;
         }
         try {
-            NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                "版本更新",
-                NotificationManager.IMPORTANCE_DEFAULT
-            );
-            channel.setDescription("发现 ClassUp 新版本时推送更新摘要");
-            manager.createNotificationChannel(channel);
+		NotificationChannel channel = new NotificationChannel(
+			CHANNEL_ID,
+			"版本更新",
+			NotificationManager.IMPORTANCE_DEFAULT
+		);
+		channel.setDescription("发现 ClassUp 新版本时推送更新摘要");
+		channel.enableVibration(false);
+		manager.createNotificationChannel(channel);
         } catch (Exception ignored) {
             // 渠道创建失败不阻塞通知（极少见）；下一步会因无渠道而失败并被外层 catch 捕获。
         }
@@ -934,8 +1103,10 @@ final class UpdateNotifyScheduler {
                 .setWhen(System.currentTimeMillis())
                 .setContentIntent(buildLaunchPendingIntent(context))
                 .build();
-            manager.notify(NOTIFICATION_ID, notification);
-            return true;
+		manager.notify(NOTIFICATION_ID, notification);
+		// 全局通知震动：更新摘要走原生 300ms 震动；关闭全局震动时不震。
+		NotificationVibration.vibrate(context);
+		return true;
         } catch (Exception error) {
             Log.w(TAG, "notify failed: " + error.getClass().getSimpleName());
             return false;

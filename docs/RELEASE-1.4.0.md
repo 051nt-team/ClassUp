@@ -1,5 +1,7 @@
 # ClassUp 1.4.0 发布指南
 
+> **归档**：本指南对应 ClassUp 1.4.0（历史）；当前版本见 [1.4.2 发布指南](RELEASE-1.4.2.md)。文中旧称、旧行为与旧环境路径为当时事实；历史回滚建议的 1.3.1 未发布（versionCode 6 实际由 1.4.0 使用）。
+
 本指南用于发布 **ClassUp 1.4.0**：底部三页签 + 更多菜单、首次使用指导与回放、诊断与反馈（邮件/GitHub Issue）、实时胶囊（Android 16+ Live Updates / 厂商系统胶囊）与悬浮提醒、新版本摘要通知。
 
 ## 版本状态
@@ -13,7 +15,7 @@
 | 建议 Git Tag | `v1.4.0` |
 | 目标签名包名 | `ClassUp-v1.4.0.apk` |
 
-`versionCode 6` 高于 `1.3.0`，可直接覆盖升级；1.3.0 用户可通过应用内检查更新或后台摘要通知发现 1.4.0。
+`versionCode 6` 高于 `1.3.0` 的 `5`，可直接覆盖升级；1.3.0 用户可通过应用内检查更新或后台摘要通知发现 1.4.0。
 
 ## 新增与变更
 
@@ -34,6 +36,7 @@
 
 ```xml
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -103,7 +106,7 @@ $bt = "$env:LOCALAPPDATA\Android\Sdk\build-tools\36.0.0"
 - [ ] 手动写入含 `Cookie: _d=...` 的日志，报告预览中值被替换为 `<已隐藏>`（读取时也会再次脱敏）
 - [ ] 「邮件发送」打开邮件应用并预填 `2391518106@qq.com`；无邮件应用时复制报告并提示
 - [ ] 「GitHub Issue」打开 `051nt-team/ClassUp` 新建 Issue 并预填标题/正文；无法打开时复制报告
-- [ ] 手机端点「GitHub Issue」不再出现 GitHub “Looks like something went wrong!”：完整日志先复制到剪贴板，Issue URL 只带最近 8 条（总长度控制在约 6000 字符内），可在正文粘贴完整日志
+- [ ] 手机端点「GitHub Issue」不再出现 GitHub “Looks like something went wrong!”：完整日志先复制到剪贴板，Issue URL 只带最近 8 条（正文编码后 ≤4200 字符，总 URL 约 4700；实测 7400 会 500），可在正文粘贴完整日志
 - [ ] 「复制」「清空日志」生效；清空后报告与数量立即更新
 - [ ] 确认没有任何自动上传行为（仅在点击按钮时打开邮件/浏览器/写剪贴板）
 

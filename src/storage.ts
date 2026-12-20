@@ -8,6 +8,10 @@ import {
   isSplashStyle,
 } from './splash';
 import type { SplashStyle } from './splash';
+import { isWorkshopTheme } from './workshop';
+import type { WorkshopThemeId } from './workshop';
+import { normalizeEffects } from './motion';
+import type { EffectSettings } from './motion';
 
 const STORAGE_KEY = 'classup.courses.v1';
 const SETTINGS_KEY = 'classup.settings.v1';
@@ -41,10 +45,14 @@ export interface AppSettings {
   splashEnabled?: boolean;
   /** 开屏页样式 */
   splashStyle?: SplashStyle;
+  /** 创意工坊「整体风格」预设；不设置时为 classic */
+  workshopTheme?: WorkshopThemeId;
   /** 是否开启新版本摘要通知（Android 后台检查 GitHub Release） */
   updateNotifyEnabled?: boolean;
   /** 新版本后台检查周期（小时）：6 / 12 / 24 */
   updateNotifyIntervalHours?: number;
+  /** 「动效与手感」开关；缺省时由 DEFAULT_EFFECTS 补齐 */
+  effects?: EffectSettings;
 }
 
 function isCourse(value: unknown): value is Course {
@@ -164,6 +172,12 @@ export function loadSettings(): AppSettings {
     }
     if (isSplashStyle(source.splashStyle)) {
       settings.splashStyle = source.splashStyle;
+    }
+    if (isWorkshopTheme(source.workshopTheme)) {
+      settings.workshopTheme = source.workshopTheme;
+    }
+    if (typeof source.effects === 'object' && source.effects !== null) {
+      settings.effects = normalizeEffects(source.effects);
     }
     return settings;
   } catch {

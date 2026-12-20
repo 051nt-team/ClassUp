@@ -13,15 +13,3 @@ export interface Course {
   /** 上课周次；不设置表示每周都上 */
   weeks?: number[];
 }
-
-export type ReminderRepeat = 'none' | 'daily' | 'weekly';
-
-export interface Reminder {
-  id: string;
-  title: string;
-  /** 本地时间，格式 YYYY-MM-DDTHH:mm */
-  datetime: string;
-  repeat: ReminderRepeat;
-  /** Capacitor LocalNotifications 使用的数字 id */
-  notificationId: number;
-}

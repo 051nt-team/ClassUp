@@ -43,7 +43,7 @@ import { logDiagnostics } from './diagnostics';
  *   close               请求关闭（同时会 emit update:open(false)）
  *
  * 组件内部自行完成：缓存读取/写入、登录态检查、登录/退出、同步、筛选/排序、错误/空态、只读声明；
- * 父组件只需维护 open 并放置入口按钮。交互只读：不答题、不提交、不刷课、不自动进入考试。
+ * 父组件只需维护 open 并放置入口按钮。交互只读：不答题、不提交、不刷课。
  */
 const props = withDefaults(
   defineProps<{
@@ -52,6 +52,8 @@ const props = withDefaults(
     adapter?: LearningPlatformAdapter;
     /** 嵌入模式：作为底部「学习」页签的整页内容，不显示弹层遮罩/关闭按钮，不锁 body 滚动 */
     embedded?: boolean;
+    /** 开启「空态与加载」动效时，同步中用 3 行骨架代替旋转图标 */
+    skeleton?: boolean;
   }>(),
   { platform: 'chaoxing' },
 );
@@ -88,7 +90,6 @@ const nowTick = ref(Date.now());
 
 const tabs: Array<{ type: LearningTaskType; label: string }> = [
   { type: 'homework', label: '作业' },
-  { type: 'exam', label: '考试' },
 ];
 
 let autoSyncTried = false;
@@ -99,19 +100,23 @@ let previousBodyOverflow = '';
 
 // ------------------------------------------------------------------ 派生状态
 
-const tasks = computed<LearningTask[]>(() => snapshot.value?.tasks ?? []);
+const tasks = computed<LearningTask[]>(() =>
+  (snapshot.value?.tasks ?? []).filter((task) => task.type === 'homework'),
+);
 const counts = computed(() => getTaskCounts(tasks.value, nowTick.value));
 const visibleTasks = computed<LearningTask[]>(() =>
   sortTasks(filterTasks(tasks.value, activeTab.value, filter.value, nowTick.value), sortOrder.value),
 );
-const warnings = computed<string[]>(() => snapshot.value?.warnings ?? []);
+const warnings = computed<string[]>(() =>
+  (snapshot.value?.warnings ?? []).filter((warning) => !warning.includes('考试')),
+);
 const visibleWarnings = computed<string[]>(() =>
   warningsExpanded.value ? warnings.value : warnings.value.slice(0, 2),
 );
 const hasWarningsMore = computed(() => warnings.value.length > 2);
 const hasData = computed(() => tasks.value.length > 0);
 const hasSynced = computed(() => !!snapshot.value?.syncedAt);
-const tabName = computed(() => (activeTab.value === 'homework' ? '作业' : '考试'));
+const tabName = computed(() => '作业');
 const activeTotal = computed(() => counts.value[activeTab.value].total);
 const lastSyncText = computed(() => {
   const text = formatDateTime(snapshot.value?.syncedAt, true);
@@ -137,7 +142,7 @@ const accountSub = computed(() => {
     return `${saved}登录态仅保存在本机（Android Keystore 加密），不保存账号密码。`;
   }
   if (statusLoading.value) return '正在检查本机登录状态…';
-  return '登录后仅读取作业与考试信息；密码在官方登录页手动输入，不会经过 ClassUp。';
+  return '登录后仅读取作业信息；密码在官方登录页手动输入，不会经过 ClassUp。';
 });
 
 type EmptyMode = '' | 'unsupported' | 'checking' | 'login' | 'syncing' | 'nosync' | 'filtered';
@@ -343,27 +348,30 @@ async function handleLogout() {
 async function syncTasks() {
   if (syncing.value || !supported.value) return;
   if (!loggedIn.value && !loggingIn.value) {
-    error.value = '请先登录学习通，再同步作业与考试。';
+    error.value = '请先登录学习通，再同步作业。';
     return;
   }
   syncing.value = true;
   error.value = '';
   notice.value = '';
   try {
-    const result = await activeAdapter.value.fetchTasks({ maxCourses: 20, includeExams: true });
-    snapshot.value = result;
+    const result = await activeAdapter.value.fetchTasks({ maxCourses: 20 });
+    const filteredSnapshot = {
+      ...result,
+      tasks: result.tasks.filter((task) => task.type === 'homework'),
+    };
+    snapshot.value = filteredSnapshot;
     fromCache.value = false;
     loggedIn.value = true;
     supported.value = true;
     autoSyncTried = true;
-    saveLearningCache(result);
+    saveLearningCache(filteredSnapshot);
     // 诊断日志：只记数量与 warnings，不记课程名/任务标题等正文
     logDiagnostics('learning', result.warnings.length ? 'warn' : 'info', '同步完成', {
       code: 'sync-ok',
       extra: {
         courses: result.courses.length,
         homeworks: result.tasks.filter((t) => t.type === 'homework').length,
-        exams: result.tasks.filter((t) => t.type === 'exam').length,
         warnings: result.warnings.length,
       },
     });
@@ -393,7 +401,7 @@ async function syncTasks() {
 async function handleOpenTask(task: LearningTask) {
   if (openingId.value || !supported.value) return;
   if (!task.url) {
-    error.value = '该任务没有可打开的原页链接（可能来自全校考试安排或页面改版），请前往学习通 App 查看。';
+    error.value = '该任务没有可打开的原页链接（可能页面改版或未返回链接），请前往学习通 App 查看。';
     return;
   }
   error.value = '';
@@ -431,13 +439,10 @@ function retryAfterError() {
  */
 function emitFeedback() {
   const parts = [
-    '学习通同步后部分内容读取不完整',
+    '学习通同步后作业读取不完整',
     snapshot.value
       ? `作业 ${snapshot.value.tasks.filter((t) => t.type === 'homework').length} 条`
       : '未同步',
-    snapshot.value
-      ? `考试 ${snapshot.value.tasks.filter((t) => t.type === 'exam').length} 条`
-      : '',
     warnings.value.length ? `提示 ${warnings.value.length} 条` : '',
   ].filter(Boolean);
   emit('feedback', `${parts.join('，')}。补充说明：`);
@@ -514,11 +519,11 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="sheet-body">
-          <!-- 只读声明：界面明确“仅读取作业/考试信息” -->
+          <!-- 只读声明：界面明确“仅读取作业信息” -->
           <div class="readonly-banner" role="note">
             <span class="readonly-pill">只读</span>
             <div class="readonly-text">
-              <strong>仅读取作业与考试信息</strong>
+              <strong>仅读取作业信息</strong>
             </div>
           </div>
 
@@ -624,7 +629,7 @@ onBeforeUnmount(() => {
               <li v-for="(w, i) in visibleWarnings" :key="i">{{ w }}</li>
             </ul>
             <p class="warn-feedback">
-              <span>读不到考试/作业信息？</span>
+              <span>读不到作业信息？</span>
               <button type="button" class="link-btn" @click="emitFeedback">
                 反馈此问题
               </button>
@@ -632,7 +637,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 任务区 -->
-          <section class="tasks-section" aria-label="作业与考试">
+          <section class="tasks-section" aria-label="作业">
             <div class="tabs" role="tablist" aria-label="任务类型">
               <button
                 v-for="tab in tabs"
@@ -699,7 +704,7 @@ onBeforeUnmount(() => {
               <template v-else-if="emptyMode === 'login'">
                 <p class="state-title">登录{{ adapterName }}后开始同步</p>
                 <p class="state-text">
-                  登录仅用于读取作业与考试信息。账号密码、验证码或扫码都在官方登录页手动完成，ClassUp 不会收集或保存你的密码。
+                  登录仅用于读取作业信息。账号密码、验证码或扫码都在官方登录页手动完成，ClassUp 不会收集或保存你的密码。
                 </p>
                 <div class="state-actions">
                   <button
@@ -716,18 +721,21 @@ onBeforeUnmount(() => {
               </template>
 
               <template v-else-if="emptyMode === 'syncing'">
-                <span class="spinner brand" aria-hidden="true"></span>
-                <p class="state-title">正在同步作业与考试…</p>
+                <div v-if="skeleton" class="state-skeleton" aria-hidden="true">
+                  <i /><i /><i />
+                </div>
+                <span v-else class="spinner brand" aria-hidden="true"></span>
+                <p class="state-title">正在同步作业…</p>
                 <p class="state-text">最多读取最近 20 门课程（上限 30 门），并自动限制请求频率，请稍候。</p>
               </template>
 
               <template v-else-if="emptyMode === 'nosync'">
-                <p class="state-title">{{ hasSynced ? '没有同步到作业或考试' : '还没有同步数据' }}</p>
+                <p class="state-title">{{ hasSynced ? '没有同步到作业' : '还没有同步数据' }}</p>
                 <p class="state-text">
                   {{
                     hasSynced
-                      ? '学习通当前没有返回作业/考试，或页面改版未解析到；可查看上方“同步提示”或稍后重新同步。'
-                      : '点击同步后，会读取你最近 20 门课程的作业与考试（只读，上限 30 门）。'
+                      ? '学习通当前没有返回作业，或页面改版未解析到；可查看上方“同步提示”或稍后重新同步。'
+                      : '点击同步后，会读取你最近 20 门课程的作业（只读，上限 30 门）。'
                   }}
                 </p>
                 <div class="state-actions">
@@ -761,7 +769,7 @@ onBeforeUnmount(() => {
                   class="task-card"
                   :class="['tone-' + toneFor(task), { done: !pendingFor(task), opening: openingId === task.id }]"
                   :disabled="openingId === task.id"
-                  :aria-label="`${task.type === 'homework' ? '作业' : '考试'}：${task.title}，${statusFor(task)}，点击只读查看原页`"
+                  :aria-label="`作业：${task.title}，${statusFor(task)}，点击只读查看原页`"
                   @click="handleOpenTask(task)"
                 >
                   <div class="task-top">
@@ -770,11 +778,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="task-meta">
                     <span class="task-course">{{ task.courseName || '未标注课程' }}</span>
-                    <span v-if="task.type === 'homework'" class="task-flag">{{ task.dueEstimated ? '按剩余时间估算' : '作业' }}</span>
-                    <span v-else class="task-flag">考试</span>
-                    <span v-if="task.examStatus && task.answerStatus && !task.status.includes(task.answerStatus)" class="task-flag">
-                      {{ task.answerStatus }}
-                    </span>
+                    <span class="task-flag">{{ task.dueEstimated ? '按剩余时间估算' : '作业' }}</span>
                   </div>
                   <div class="task-time" :class="{ overdue: scheduleFor(task).overdue }">
                     <span class="time-primary">{{ scheduleFor(task).primary }}</span>
@@ -1184,6 +1188,36 @@ onBeforeUnmount(() => {
   border-top-color: var(--brand, #4f8cff);
 }
 
+.state-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(100%, 280px);
+  margin: 4px 0 2px;
+}
+
+.state-skeleton i {
+  display: block;
+  height: 13px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(79, 140, 255, 0.1) 0%,
+    rgba(79, 140, 255, 0.24) 45%,
+    rgba(79, 140, 255, 0.1) 100%
+  );
+  background-size: 220% 100%;
+  animation: learning-skeleton-pulse 1.25s ease-in-out infinite;
+}
+
+.state-skeleton i:nth-child(2) { width: 78%; }
+.state-skeleton i:nth-child(3) { width: 56%; }
+
+@keyframes learning-skeleton-pulse {
+  0%, 100% { background-position: 100% 0; opacity: 0.62; }
+  50% { background-position: 0 0; opacity: 1; }
+}
+
 .confirm-row {
   display: flex;
   flex-direction: column;
@@ -1265,7 +1299,7 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
-/* 「反馈此问题」：读不到考试/作业时的自助反馈入口，随提示一起出现 */
+/* 「反馈此问题」：读不到作业时的自助反馈入口，随提示一起出现 */
 .warn-feedback {
   display: flex;
   align-items: center;

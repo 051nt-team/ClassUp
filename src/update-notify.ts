@@ -89,6 +89,7 @@ export interface UpdateNotifyPlugin {
     currentVersion: string;
     enabled?: boolean;
     intervalHours?: number;
+    ignoredVersion?: string;
   }): Promise<Partial<UpdateNotifyStatus>>;
   getStatus(): Promise<Partial<UpdateNotifyStatus>>;
   setEnabled(options: { enabled: boolean }): Promise<Partial<UpdateNotifyStatus>>;
@@ -203,6 +204,7 @@ export async function configureUpdateNotify(options: {
   currentVersion: string;
   enabled?: boolean;
   intervalHours?: number;
+  ignoredVersion?: string;
 }): Promise<UpdateNotifyStatus> {
   const currentVersion = toText(options?.currentVersion);
   if (!Capacitor.isNativePlatform()) {
@@ -217,12 +219,20 @@ export async function configureUpdateNotify(options: {
     // 前端调用错误：不去打扰原生（原生会 reject），直接回默认值并保留 native 平台标记。
     return { ...createDefaultUpdateNotifyStatus(), platform: 'android' };
   }
-  const payload: { currentVersion: string; enabled?: boolean; intervalHours?: number } = {
+  const payload: {
+    currentVersion: string;
+    enabled?: boolean;
+    intervalHours?: number;
+    ignoredVersion?: string;
+  } = {
     currentVersion,
   };
   if (typeof options?.enabled === 'boolean') payload.enabled = options.enabled;
   if (typeof options?.intervalHours === 'number' && Number.isFinite(options.intervalHours)) {
     payload.intervalHours = options.intervalHours;
+  }
+  if (typeof options?.ignoredVersion === 'string' && options.ignoredVersion.trim()) {
+    payload.ignoredVersion = options.ignoredVersion.trim();
   }
   try {
     const raw = await UpdateNotify.configure(payload);
@@ -267,7 +277,7 @@ export async function setUpdateNotifyEnabled(enabled: boolean): Promise<UpdateNo
  * 立刻检查一次（后台线程，网络请求在原生侧完成），返回检查结果。
  *
  * 这条路径与定时后台检查共用同一份原生实现：发现新版本时同样会发通知，
- * 且同一版本只通知一次。因此它适合作为「外观 → 检查更新」的兜底——
+ * 且同一版本只通知一次。因此它适合作为「设置 → 应用与更新 → 检查更新」的兜底——
  * 前端 fetch 失败（超时、被限流、CORS 不可用）时仍能拿到版本信息。
  * 失败不 reject，而是返回 `{ hasUpdate: false, error }`。
  */

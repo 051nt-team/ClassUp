@@ -5,7 +5,7 @@
  * 只在第一次（原生记录 prompted=false）由 App 弹出一次：
  * - 「开启系统胶囊」：走 Android 16+ Live Updates / 厂商流体云等系统实时胶囊通道；
  * - 「自定义悬浮胶囊」：兼容旧系统/不支持系统胶囊的机型（需要悬浮窗权限）；
- * - 「暂不启用」：只记录已询问，之后不再主动弹；用户仍可在「外观」里手动开启或切换。
+ * - 「暂不启用」：只记录已询问，之后不再主动弹；用户仍可在「设置」里手动开启或切换。
  *
  * 弹层本身不调用原生插件，具体授权/保存逻辑由父组件统一处理（失败要能回滚/提示）。
  */
@@ -15,10 +15,12 @@ withDefaults(
     busy?: boolean;
     /** 开启失败时的提示（例如系统设置页打不开） */
     error?: string;
-    /** 当前系统是否支持系统实时胶囊（Android 16+ / 厂商适配）；不支持时主推自定义悬浮胶囊 */
+    /** 当前系统是否支持系统实时胶囊（Android 16+ / 厂商适配）；不支持时提供自定义悬浮胶囊作为替代 */
     systemSupported?: boolean;
+    /** 归一后的厂商（oneplus 时提醒打开流体云权限） */
+    oem?: string;
   }>(),
-  { busy: false, error: '', systemSupported: true },
+  { busy: false, error: '', systemSupported: true, oem: '' },
 );
 
 const emit = defineEmits<{
@@ -44,28 +46,30 @@ const emit = defineEmits<{
               <i class="hud-island-dot" />
               <span>高等数学 · 剩 28 分</span>
             </span>
-            <span class="hud-prompt-caption">系统实时胶囊/流体云效果示意（由系统与厂商决定）</span>
+            <span class="hud-prompt-caption">系统胶囊效果示意（由系统与厂商决定）</span>
           </div>
 
           <div class="hud-prompt-body">
-            <span class="hud-prompt-kicker">系统实时胶囊 · 悬浮提醒</span>
+            <span class="hud-prompt-kicker">实时胶囊 · 悬浮提醒</span>
             <h2 id="hud-prompt-title" class="hud-prompt-title">启用实时胶囊？</h2>
             <p class="hud-prompt-text">
               <template v-if="systemSupported">
-                开启后，系统支持时会显示为系统实时胶囊：比如 Android 16 的 Live Updates，
-                或厂商的流体云 / 超级岛 / 原子岛等；上课期间和课前 30 分钟展示当前/下一节课与剩余时间。
-                可随时在「外观」中切换为自定义悬浮胶囊。
+                上课期间和课前 30 分钟显示当前/下一节课与剩余时间；系统胶囊样式由系统与厂商决定，
+                可在「设置」中调整。
               </template>
               <template v-else>
-                当前系统不支持系统实时胶囊（需要 Android 16+ 或厂商适配）；
-                可以改用自定义悬浮胶囊，在上课期间和课前 30 分钟显示在屏幕顶部。
+                当前系统不支持系统胶囊（需 Android 16+ 或厂商适配）；可用自定义悬浮替代，
+                在上课期间和课前 30 分钟显示在屏幕顶部。
               </template>
             </p>
             <ul class="hud-prompt-points">
-              <li v-if="systemSupported">系统胶囊需要通知权限，并允许本应用的「实时更新」；不需要悬浮窗权限。</li>
-              <li>自定义悬浮胶囊兼容旧系统，但需要授予「显示在其他应用的上层」权限。</li>
-              <li>只使用本机课表数据，不联网、不上传任何内容；可随时在「外观」里切换或关闭。</li>
+              <li v-if="systemSupported">系统胶囊需要通知权限，并允许「实时更新」。</li>
+              <li>自定义悬浮需要「显示在其他应用的上层」权限。</li>
+              <li>可随时在「设置」里切换或关闭。</li>
             </ul>
+            <p v-if="oem === 'oneplus'" class="hud-prompt-oneplus">
+              一加用户：请到系统设置 → 通知与状态栏 → 流体云（实时活动），为 ClassUp 打开流体云权限。
+            </p>
             <p v-if="error" class="hud-prompt-error">{{ error }}</p>
           </div>
 
@@ -89,7 +93,7 @@ const emit = defineEmits<{
               :disabled="busy"
               @click="emit('enable', 'system')"
             >
-              {{ busy ? '正在开启…' : '开启系统胶囊' }}
+              开启系统胶囊
             </button>
           </footer>
         </div>
@@ -228,6 +232,16 @@ const emit = defineEmits<{
   font-size: 12px;
   line-height: 1.55;
   color: #c0392b;
+}
+
+.hud-prompt-oneplus {
+  margin: 2px 0 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(79, 140, 255, 0.1);
+  color: #2f5fb8;
+  font-size: 12px;
+  line-height: 1.55;
 }
 
 .hud-prompt-foot {

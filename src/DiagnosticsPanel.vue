@@ -10,17 +10,23 @@ import {
 } from './diagnostics';
 import { FEEDBACK_EMAIL } from './guide';
 import { openExternal } from './external';
+import { copyText } from './clipboard';
 
 /**
- * 诊断与反馈面板。
+ * 诊断与反馈 / 意见反馈面板。
  *
  * 流程：用户在 App 内遇到问题（如学习通考试信息读不到）→ 打开本面板 →
  * 查看脱敏后的诊断记录 → 补充说明 → 选择「邮件发送」或「提交 GitHub Issue」。
  *
+ * `feedbackOnly` 轻量模式：标题/文案改为「意见反馈」，隐藏本机日志条数、报告预览与清空日志，
+ * 发送/复制内容不带日志（includeLogs: false），仅带出环境与用户填写内容。
+ *
  * 隐私：日志只保存在本机，只有这里的手动操作才会把内容带出设备；
  * 邮件收件人固定为作者邮箱，Issue 地址固定为项目仓库，不接受外部传入。
  *
- * 用法：<DiagnosticsPanel v-model:open="showDiagnostics" />
+ * 用法：
+ * - 诊断与反馈：<DiagnosticsPanel v-model:open="showDiagnostics" :initial-note="..." />
+ * - 意见反馈：<DiagnosticsPanel v-model:open="showFeedback" feedback-only initial-subject="意见反馈" />
  */
 const props = withDefaults(
   defineProps<{
@@ -29,8 +35,10 @@ const props = withDefaults(
     initialNote?: string;
     /** 预填的反馈主题 */
     initialSubject?: string;
+    /** 轻量意见反馈模式：不展示/不携带本机日志，标题改为「意见反馈」 */
+    feedbackOnly?: boolean;
   }>(),
-  { initialNote: '', initialSubject: '' },
+  { initialNote: '', initialSubject: '', feedbackOnly: false },
 );
 
 const emit = defineEmits<{
@@ -48,13 +56,28 @@ const busy = ref(false);
 const revision = ref(0);
 
 const count = computed(() => {
+  if (props.feedbackOnly) return 0;
   void revision.value;
   return diagnosticsCount();
 });
 const environment = computed(() => environmentSummary());
+
+/** 当前要带出的内容；feedbackOnly 时不带日志，主题缺省「意见反馈」 */
+function currentInput(): {
+  note: string;
+  subject: string;
+  includeLogs: boolean;
+} {
+  return {
+    note: note.value,
+    subject: subject.value || (props.feedbackOnly ? '意见反馈' : ''),
+    includeLogs: !props.feedbackOnly,
+  };
+}
+
 const report = computed(() => {
   void revision.value;
-  return buildFeedbackReport({ note: note.value, subject: subject.value });
+  return buildFeedbackReport(currentInput());
 });
 
 watch(
@@ -62,7 +85,7 @@ watch(
   (open) => {
     if (!open) return;
     note.value = props.initialNote;
-    subject.value = props.initialSubject;
+    subject.value = props.initialSubject || (props.feedbackOnly ? '意见反馈' : '');
     copied.value = false;
     error.value = '';
     revision.value += 1;
@@ -76,24 +99,7 @@ function close(): void {
 }
 
 async function writeClipboard(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Android WebView 下若 clipboard API 报 NotAllowedError，继续走 execCommand 兜底
-    }
-  }
-  const el = document.createElement('textarea');
-  el.value = text;
-  el.setAttribute('readonly', '');
-  el.style.position = 'fixed';
-  el.style.opacity = '0';
-  document.body.appendChild(el);
-  el.select();
-  const ok = document.execCommand('copy');
-  document.body.removeChild(el);
-  if (!ok) throw new Error('复制失败');
+	await copyText(text);
 }
 
 async function copyAll(): Promise<void> {
@@ -108,7 +114,9 @@ async function copyAll(): Promise<void> {
       copiedTimer = undefined;
     }, 2000);
   } catch {
-    error.value = '复制失败，请长按上方文本框手动全选复制';
+    error.value = props.feedbackOnly
+      ? '复制失败，请稍后重试'
+      : '复制失败，请长按上方文本框手动全选复制';
   } finally {
     busy.value = false;
   }
@@ -125,26 +133,29 @@ async function sendMail(): Promise<void> {
   busy.value = true;
   error.value = '';
   try {
-    // 完整日志先放剪贴板：mailto 只能预填精简版，避免各邮件客户端 URL 过长截断
+    // 完整内容先放剪贴板：mailto 只能预填精简版，避免各邮件客户端 URL 过长截断；
+    // feedbackOnly 时报告本身不含日志，复制内容与邮件正文一致。
     try {
       await writeClipboard(report.value.text);
       copied.value = true;
     } catch {
       copied.value = false;
     }
-    const url = buildFeedbackMailto({ note: note.value, subject: subject.value });
+    const url = buildFeedbackMailto(currentInput());
     await openExternal(url);
   } catch (err) {
     // 没有邮件客户端时不能让用户卡住：先复制完整报告，再提示手动发送
     try {
       await writeClipboard(report.value.text);
       copied.value = true;
-      error.value =
-        `没有找到可用的邮件应用。诊断内容已复制，可以手动发送到 ${FEEDBACK_EMAIL}。`;
+      error.value = props.feedbackOnly
+        ? `没有找到邮件应用。内容已复制，可手动发送到 ${FEEDBACK_EMAIL}。`
+        : `没有找到可用的邮件应用。诊断内容已复制，可以手动发送到 ${FEEDBACK_EMAIL}。`;
     } catch {
-      error.value =
-        (err instanceof Error ? err.message : '无法打开邮件应用') +
-        `，请手动复制上方内容发送到 ${FEEDBACK_EMAIL}`;
+      error.value = props.feedbackOnly
+        ? `无法打开邮件应用，请稍后重试；也可发送邮件到 ${FEEDBACK_EMAIL}。`
+        : (err instanceof Error ? err.message : '无法打开邮件应用') +
+          `，请手动复制上方内容发送到 ${FEEDBACK_EMAIL}`;
     }
   } finally {
     busy.value = false;
@@ -156,26 +167,28 @@ async function sendIssue(): Promise<void> {
   error.value = '';
   try {
     // 关键：GitHub 对 /issues/new 的 URL 长度很敏感（过长会返回 500，手机页面就是
-    // “Looks like something went wrong!”）。完整日志先复制到剪贴板，URL 只带精简版，
-    // 用户在 Issue 正文里长按粘贴即可补全。
+    // “Looks like something went wrong!”）。完整内容先复制到剪贴板，URL 只带精简版，
+    // 用户在 Issue 正文里长按粘贴即可补全；feedbackOnly 时不含日志，复制内容与正文一致。
     try {
       await writeClipboard(report.value.text);
       copied.value = true;
     } catch {
       copied.value = false;
     }
-    const url = buildFeedbackIssueUrl({ note: note.value, subject: subject.value });
+    const url = buildFeedbackIssueUrl(currentInput());
     await openExternal(url);
   } catch (err) {
     try {
       await writeClipboard(report.value.text);
       copied.value = true;
-      error.value =
-        `无法打开 GitHub Issue 页面，诊断内容已复制；也可以改发邮件到 ${FEEDBACK_EMAIL}。`;
+      error.value = props.feedbackOnly
+        ? `无法打开 GitHub Issue 页面，内容已复制；也可改发邮件到 ${FEEDBACK_EMAIL}。`
+        : `无法打开 GitHub Issue 页面，诊断内容已复制；也可以改发邮件到 ${FEEDBACK_EMAIL}。`;
     } catch {
-      error.value =
-        (err instanceof Error ? err.message : '无法打开 GitHub Issue 页面') +
-        '，请手动复制上方内容。';
+      error.value = props.feedbackOnly
+        ? '无法打开 GitHub Issue 页面，请稍后重试。'
+        : (err instanceof Error ? err.message : '无法打开 GitHub Issue 页面') +
+          '，请手动复制上方内容。';
     }
   } finally {
     busy.value = false;
@@ -199,21 +212,32 @@ function clearAll(): void {
         role="dialog"
         aria-modal="true"
         aria-labelledby="diag-title"
+        :aria-label="feedbackOnly ? '意见反馈' : undefined"
+        :data-feedback-only="feedbackOnly ? 'true' : undefined"
         @click.self="close"
       >
-        <div class="diag-sheet">
+        <div class="diag-sheet" :class="{ 'diag-sheet-feedback': feedbackOnly }">
           <header class="diag-head">
             <div class="diag-head-main">
-              <span class="diag-kicker">诊断 · 本机日志</span>
-              <h2 id="diag-title" class="diag-title">诊断与反馈</h2>
+              <span class="diag-kicker">{{ feedbackOnly ? '意见反馈' : '诊断 · 本机日志' }}</span>
+              <h2 id="diag-title" class="diag-title">{{ feedbackOnly ? '意见反馈' : '诊断与反馈' }}</h2>
             </div>
-            <button type="button" class="diag-close" aria-label="关闭诊断与反馈" @click="close">
+            <button
+              type="button"
+              class="diag-close"
+              :aria-label="feedbackOnly ? '关闭意见反馈' : '关闭诊断与反馈'"
+              @click="close"
+            >
               ×
             </button>
           </header>
 
           <div class="diag-body">
-            <p class="diag-note">
+            <p v-if="feedbackOnly" class="diag-note">
+              会带出当前环境和你填写的意见，<strong>不含账号、密码、Cookie、课表或任务正文</strong>。
+              发送前会先复制到剪贴板；邮件/Issue 只预填你填写的内容。
+            </p>
+            <p v-else class="diag-note">
               日志只保存在本机，只有你点「邮件发送」或「提交 Issue」时才会带出。
               内容仅包含版本、错误码、步骤和数量，<strong>不含账号、密码、Cookie、课表或任务正文</strong>。
               发送前会先把<strong>完整日志复制到剪贴板</strong>；邮件/Issue 只预填最近几条，
@@ -222,32 +246,36 @@ function clearAll(): void {
 
             <div class="diag-meta">
               <span>{{ environment }}</span>
-              <span :class="count ? 'diag-count' : 'diag-count empty'">
+              <span v-if="!feedbackOnly" :class="count ? 'diag-count' : 'diag-count empty'">
                 本机 {{ count }} 条记录
               </span>
             </div>
 
             <label class="diag-field">
-              <span>反馈主题</span>
+              <span>{{ feedbackOnly ? '主题' : '反馈主题' }}</span>
               <input
                 v-model="subject"
                 type="text"
                 maxlength="60"
-                placeholder="ClassUp 问题反馈"
+                :placeholder="feedbackOnly ? '意见反馈' : 'ClassUp 问题反馈'"
               />
             </label>
 
             <label class="diag-field">
-              <span>补充说明（选填）</span>
+              <span>{{ feedbackOnly ? '意见内容' : '补充说明（选填）' }}</span>
               <textarea
                 v-model="note"
-                rows="3"
+                :rows="feedbackOnly ? 5 : 3"
                 maxlength="600"
-                placeholder="例如：学习通同步后考试列表为空，作业正常"
+                :placeholder="
+                  feedbackOnly
+                    ? '写下你的意见或建议（选填）'
+                    : '例如：学习通同步后考试列表为空，作业正常'
+                "
               ></textarea>
             </label>
 
-            <label class="diag-field">
+            <label v-if="!feedbackOnly" class="diag-field">
               <span>将发送的内容（已脱敏）</span>
               <textarea
                 class="diag-report"
@@ -260,15 +288,23 @@ function clearAll(): void {
             </label>
 
             <p v-if="error" class="diag-error">{{ error }}</p>
-            <p v-else-if="copied" class="diag-ok">已复制到剪贴板</p>
+            <p v-else-if="copied" class="diag-ok">
+              {{ feedbackOnly ? '已复制' : '已复制到剪贴板' }}
+            </p>
 
-            <p v-if="!count" class="diag-hint">
+            <p v-if="!feedbackOnly && !count" class="diag-hint">
               目前还没有诊断记录。可以先复现一次问题（例如点一次「同步」），再来反馈。
             </p>
           </div>
 
           <footer class="diag-foot">
-            <button type="button" class="diag-btn ghost" :disabled="busy" @click="clearAll">
+            <button
+              v-if="!feedbackOnly"
+              type="button"
+              class="diag-btn ghost"
+              :disabled="busy"
+              @click="clearAll"
+            >
               清空日志
             </button>
             <button type="button" class="diag-btn ghost" :disabled="busy" @click="copyAll">
@@ -323,6 +359,11 @@ function clearAll(): void {
   .diag-sheet {
     border-radius: 20px;
     height: min(88vh, 800px);
+  }
+
+  .diag-sheet.diag-sheet-feedback {
+    height: auto;
+    max-height: 88vh;
   }
 }
 

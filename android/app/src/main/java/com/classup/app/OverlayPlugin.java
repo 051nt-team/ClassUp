@@ -14,7 +14,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 前端（Vue）与「悬浮提醒 / 灵动岛」之间的控制桥。
+ * 前端（Vue）与「悬浮提醒 / ClassUp 顶部胶囊」之间的控制桥。
  *
  * <p><b>职责边界：</b>本插件只做四件事——<b>询问与授权</b>（打开悬浮窗设置页）、
  * <b>保存开关</b>、<b>同步课表数据</b>、<b>报告状态</b>。真正的窗口渲染、分钟刷新、
@@ -48,8 +48,8 @@ public class OverlayPlugin extends Plugin {
 
     /** 「测试胶囊」固定文案（system/custom 两种模式仅副文时长不同）。 */
     private static final String CAPSULE_TEST_TITLE = "ClassUp 胶囊测试";
-    private static final String CAPSULE_TEST_BODY_SYSTEM = "时间提醒示例 · 约 15 秒后消失";
-    private static final String CAPSULE_TEST_BODY_CUSTOM = "时间提醒示例 · 约 12 秒后消失";
+    private static final String CAPSULE_TEST_BODY_SYSTEM = "胶囊示例 · 约 15 秒后消失";
+    private static final String CAPSULE_TEST_BODY_CUSTOM = "胶囊示例 · 约 12 秒后消失";
 
     /**
      * 读取 HUD 状态（唯一可信来源）。
@@ -58,7 +58,8 @@ public class OverlayPlugin extends Plugin {
      * {@code supported}、{@code overlayAllowed}、{@code islandEnabled}、{@code reminderEnabled}、
      * {@code prompted}、{@code needsOverlayPermission}、{@code leadMinutes}、
      * {@code serviceRunning}、{@code islandVisible}、{@code nextTriggerAt}、
-     * {@code nextTriggerLabel}、{@code lastSyncAt}、{@code lastError}、{@code liveUpdateSupported}。</p>
+     * {@code nextTriggerLabel}、{@code lastSyncAt}、{@code lastError}、{@code liveUpdateSupported}、
+     * {@code oem}、{@code suggestCustomCapsule}。</p>
      *
      * <p>读取前做两件自愈：重排过期/缺失的闹钟（{@link OverlayScheduler#reconcile}），
      * 以及「开关开着、有权限、但服务没在跑」时把服务拉起来——用户刚在系统设置里授权后
@@ -106,7 +107,7 @@ public class OverlayPlugin extends Plugin {
     }
 
     /**
-     * 保存「灵动岛」开关并立即生效。
+     * 保存顶部胶囊开关并立即生效。
      *
      * <p>参数：{@code enabled}（boolean，必填）。返回完整状态。
      * 开启时若没有悬浮权限：开关<b>仍然保存</b>（尊重用户意图，用户可能只是先去授权），
@@ -127,7 +128,7 @@ public class OverlayPlugin extends Plugin {
      * 保存「悬浮提醒」开关并立即生效。参数与返回同上，key 为 {@code reminderEnabled}。
      *
      * <p>这个开关同时控制两类提醒：原生课前 N 分钟自动弹卡片（设备本地计算），
-     * 以及前端通过 {@link #showHudReminder} 显式弹出的自定义时间提醒。</p>
+     * </p>
      */
     @PluginMethod
     public void setReminderEnabled(PluginCall call) {
@@ -139,23 +140,44 @@ public class OverlayPlugin extends Plugin {
         applyToggle(call, OverlayScheduler.KEY_REMINDER_ENABLED, enabled);
     }
 
+	/**
+	 * 保存全局「通知震动」开关（默认开启）：更新摘要、课程胶囊/悬浮提醒
+	 * 均受此开关控制；关闭后全部不震动。参数 {@code enabled} 必填，缺失时 reject。
+	 */
+	@PluginMethod
+	public void setNotificationVibrationEnabled(PluginCall call) {
+		Boolean enabled = call.getBoolean("enabled");
+		if (enabled == null) {
+			call.reject("缺少 enabled 参数", "INVALID_ARGUMENT");
+			return;
+		}
+		Context context = getContext();
+		try {
+			NotificationVibration.setEnabled(context, enabled);
+			call.resolve(OverlayScheduler.buildStatus(context));
+		} catch (Exception error) {
+			call.resolve(safeStatus(context));
+		}
+	}
+
     /**
-     * 保存灵动岛呈现方式：{@code system}（默认，系统实时胶囊/Live Updates）或
+     * 保存顶部胶囊呈现方式：{@code system}（默认，系统实时胶囊/Live Updates）或
      * {@code custom}（自定义悬浮胶囊，兼容旧系统）。参数非法时 reject。
      *
      * <p>切换模式本身不改变总开关；切到 custom 时若还没有悬浮窗权限，仍会保存选择并返回
      * {@code needsOverlayPermission=true}，由前端引导授权；切回 system 时不再需要悬浮窗权限。</p>
      */
-    @PluginMethod
-    public void setIslandMode(PluginCall call) {
+	@PluginMethod
+	public void setIslandMode(PluginCall call) {
         Context context = getContext();
         String mode = call.getString("mode", "");
         if (!OverlayScheduler.MODE_SYSTEM.equals(mode) && !OverlayScheduler.MODE_CUSTOM.equals(mode)) {
             call.reject("mode 必须是 system 或 custom", "INVALID_ARGUMENT");
             return;
-        }
-        try {
-            OverlayScheduler.setIslandMode(context, mode);
+	}
+
+	try {
+		OverlayScheduler.setIslandMode(context, mode);
             if (OverlayScheduler.canRun(context)) {
                 OverlayService.startSafely(context);
             } else {
@@ -165,9 +187,56 @@ public class OverlayPlugin extends Plugin {
             OverlayScheduler.scheduleNext(context);
             call.resolve(OverlayScheduler.buildStatus(context));
         } catch (Exception error) {
-            call.resolve(safeStatus(context));
-        }
-    }
+		call.resolve(safeStatus(context));
+	}
+	}
+
+	/**
+	 * 保存自定义悬浮胶囊的视觉风格（创意工坊）：classic（墨色）/ light（浅色）/ accent（主题色）。
+	 * 系统胶囊由系统渲染，不受此设置影响；参数缺失/非法时 reject。
+	 */
+	@PluginMethod
+	public void setIslandStyle(PluginCall call) {
+		Context context = getContext();
+		String style = call.getString("style", "");
+		if (
+			!OverlayScheduler.ISLAND_STYLE_CLASSIC.equals(style) &&
+			!OverlayScheduler.ISLAND_STYLE_LIGHT.equals(style) &&
+			!OverlayScheduler.ISLAND_STYLE_ACCENT.equals(style)
+		) {
+			call.reject("style 必须是 classic / light / accent", "INVALID_ARGUMENT");
+			return;
+		}
+		try {
+			OverlayScheduler.setIslandStyle(context, style);
+			if (OverlayScheduler.canRun(context)) {
+				OverlayService.startSafely(context);
+			}
+			call.resolve(OverlayScheduler.buildStatus(context));
+		} catch (Exception error) {
+			call.resolve(safeStatus(context));
+		}
+	}
+
+	/** 同步 App 主题色（#RRGGBB），供「主题色灵动岛」使用；不改变 App 设置。 */
+	@PluginMethod
+	public void setAccent(PluginCall call) {
+		Context context = getContext();
+		String color = call.getString("color", "");
+		if (color == null || !color.matches("#[0-9a-fA-F]{6}")) {
+			call.reject("color 必须是 #RRGGBB", "INVALID_ARGUMENT");
+			return;
+		}
+		try {
+			OverlayScheduler.setAccent(context, color);
+			if (OverlayScheduler.canRun(context)) {
+				OverlayService.startSafely(context);
+			}
+			call.resolve(OverlayScheduler.buildStatus(context));
+		} catch (Exception error) {
+			call.resolve(safeStatus(context));
+		}
+	}
 
     /** 打开系统「实时更新 / Live updates」设置页（Android 16+）；旧系统返回 opened=false。 */
     @PluginMethod
@@ -242,82 +311,7 @@ public class OverlayPlugin extends Plugin {
     }
 
     /**
-     * 让原生立刻弹一张悬浮提醒卡片（自定义时间提醒到点 / 课前提醒的 JS 侧触发）。
-     *
-     * <p>参数：{@code title}（必填，卡片标题，通常为课程名或提醒名称）、
-     * {@code body}（可选，时间/剩余分钟/教室等副标题）。
-     * 返回 {@code {shown, needsOverlayPermission, reason}}：
-     * 没有悬浮权限时 {@code shown=false, needsOverlayPermission=true}，前端引导授权即可，
-     * 不会 reject，也不会崩。</p>
-     *
-     * <p>同一时间只显示一条：原生内部有队列，多条提醒会依次播放（每条约 12 秒），
-     * 用户也可以点「知道了」提前跳过。</p>
-     */
-    @PluginMethod
-    public void showHudReminder(PluginCall call) {
-        Context context = getContext();
-        JSObject result = new JSObject();
-        String title = call.getString("title", "");
-        String body = call.getString("body", "");
-        if (title == null || title.trim().isEmpty()) {
-            call.reject("缺少 title 参数", "INVALID_ARGUMENT");
-            return;
-        }
-        if (!OverlayScheduler.canDrawOverlays(context)) {
-            // 没有权限时不要尝试 addView，也不要启动服务：直接告诉前端需要授权。
-            result.put("shown", false);
-            result.put("needsOverlayPermission", true);
-            result.put("reason", "no_overlay_permission");
-            call.resolve(result);
-            return;
-        }
-        boolean shown = OverlayService.showReminder(context, title, body);
-        result.put("shown", shown);
-        result.put("needsOverlayPermission", false);
-        result.put("reason", shown ? "" : "service_start_failed");
-        call.resolve(result);
-    }
-
-    /**
-     * 把前端的时间提醒全量同步给原生调度器（用于到点时额外展示灵动岛胶囊/悬浮卡片）。
-     *
-     * <p>参数：{@code reminders} —— 数组，每项 {@code {id, title, datetime, repeat}}：
-     * <ul>
-     *   <li>{@code id}：非空字符串（同一 id 只保留第一条有效项）；</li>
-     *   <li>{@code title}：提醒标题（空则用「时间提醒」）；</li>
-     *   <li>{@code datetime}：本地时间，支持 {@code yyyy-MM-dd'T'HH:mm}（前端 datetime-local 格式），
-     *       也兼容带秒、空格分隔与纯日期；</li>
-     *   <li>{@code repeat}：{@code none}（默认）/ {@code daily} / {@code weekly}，未知值按一次性处理。</li>
-     * </ul>
-     * 全量替换语义：空数组清空全部事件并取消原生闹钟；非法项与已过期的一次性事件跳过；
-     * 默认最多保留 100 条。</p>
-     *
-     * <p>返回 {@code {scheduled, nextTriggerAt}}：{@code scheduled} 为实际保留的事件数，
-     * {@code nextTriggerAt} 为最近一次原生闹钟触发时间（epoch 毫秒；无排程为 0）。
-     * 本方法<b>不抛异常</b>：任何解析/系统异常都 resolve 为 {@code {scheduled:0, nextTriggerAt:0}}，
-     * 不阻塞前端的提醒本地功能。</p>
-     */
-    @PluginMethod
-    public void syncReminderCapsules(PluginCall call) {
-        Context context = getContext();
-        JSObject result = new JSObject();
-        try {
-            JSArray reminders = call.getArray("reminders");
-            ReminderCapsuleScheduler.SyncResult sync = ReminderCapsuleScheduler.sync(
-                context,
-                reminders == null ? new JSONArray() : reminders
-            );
-            result.put("scheduled", sync.scheduled);
-            result.put("nextTriggerAt", sync.nextTriggerAt);
-        } catch (Exception error) {
-            result.put("scheduled", 0);
-            result.put("nextTriggerAt", 0L);
-        }
-        call.resolve(result);
-    }
-
-    /**
-     * 「测试胶囊」：在「外观 → 实时胶囊与悬浮提醒」里让用户即时验证当前模式能否展示胶囊。
+     * 「测试胶囊」：在「设置 → 实时胶囊与悬浮提醒」里让用户即时验证当前模式能否展示胶囊。
      *
      * <p>参数：{@code mode}（可选，{@code 'system'} 或 {@code 'custom'}；缺省/非法时取当前
      * {@code islandMode}）。返回
@@ -325,7 +319,7 @@ public class OverlayPlugin extends Plugin {
      * <ul>
      *   <li><b>system</b>：API 36+ 且通知可用（应用通知开启 + {@code classup_live} 渠道未被禁用）时，
      *       发一条约 15 秒的临时 Live Update 通知（标题「ClassUp 胶囊测试」、副文
-     *       「时间提醒示例 · 约 15 秒后消失」）；<b>不要求</b>灵动岛开关或系统实时更新开关已打开。
+     *       「胶囊示例 · 约 15 秒后消失」）；<b>不要求</b>灵动岛开关或系统实时更新开关已打开。
      *       API &lt; 36 → {@code reason="unsupported"}；通知关闭 → {@code reason="notifications_disabled"}；
      *       提交失败 → {@code reason="notification_post_failed"}。</li>
      *   <li><b>custom</b>：无悬浮窗权限 → {@code shown=false, needsOverlayPermission=true,
@@ -357,7 +351,7 @@ public class OverlayPlugin extends Plugin {
             } else if (OverlayScheduler.MODE_SYSTEM.equals(requested)) {
                 mode = OverlayScheduler.MODE_SYSTEM;
             } else {
-                // 未指定/非法：按当前灵动岛模式测试（与前端「当前模式」按钮语义一致）。
+                // 未指定/非法：按当前顶部胶囊模式测试（与前端「当前模式」按钮语义一致）。
                 mode = OverlayScheduler.islandMode(context);
             }
             boolean shown = false;
@@ -383,7 +377,7 @@ public class OverlayPlugin extends Plugin {
                 } else if (!notificationsEnabled) {
                     reason = "notifications_disabled";
                 } else {
-                    shown = OverlayService.showTransientReminderCapsule(
+                    shown = OverlayService.showTransientCapsule(
                         context,
                         CAPSULE_TEST_TITLE,
                         CAPSULE_TEST_BODY_SYSTEM,
@@ -411,6 +405,59 @@ public class OverlayPlugin extends Plugin {
             result.put("notificationsEnabled", notificationsEnabled);
         }
         call.resolve(result);
+    }
+
+    /**
+     * 胶囊诊断：返回设备/系统/OEM、通知与权限状态、胶囊开关与运行状态，
+     * 供「胶囊诊断」页定位「为什么没弹/为什么延迟」。
+     *
+     * <p>字段与 task-15 / {@code src/hud.ts} 的 {@code CapsuleDiagnostics} 对应：
+     * {@code sdkInt, androidVersion, manufacturer, brand, model, oem, notificationsEnabled,
+     * liveUpdateSupported, promotedAllowed, overlayAllowed, exactAlarmAllowed,
+     * batteryOptimizationIgnored, islandEnabled, islandMode, reminderEnabled,
+     * serviceRunning, liveUpdateActive, islandVisible, suggestCustomCapsule}。只读取系统与偏好信息，
+     * 不包含账号/课表数据。本方法不 reject，查询异常时各字段退化为安全默认值。</p>
+     */
+    @PluginMethod
+    public void getCapsuleDiagnostics(PluginCall call) {
+        Context context = getContext();
+        call.resolve(buildCapsuleDiagnostics(context));
+    }
+
+    /**
+     * 打开系统「电池优化」设置页（失败回退应用详情页），返回 {@code {opened, reason?}}。
+     * 不申请 {@code REQUEST_IGNORE_BATTERY_OPTIMIZATIONS} 权限，由用户自行把本应用设为不优化。
+     */
+    @PluginMethod
+    public void openBatteryOptimizationSettings(PluginCall call) {
+        Context context = getContext();
+        try {
+            call.resolve(OverlayScheduler.openBatteryOptimizationSettings(context));
+        } catch (Exception error) {
+            JSObject result = new JSObject();
+            result.put("opened", false);
+            result.put("reason", "error");
+            call.resolve(result);
+        }
+    }
+
+    /**
+     * 打开系统「闹钟和提醒」（精确闹钟）授权页（失败回退应用详情页）。
+     * 返回 {@code {opened, exactAlarmAllowed, reason?}}；Android 11 及以下无需授权
+     * （{@code opened=false, reason="not_required", exactAlarmAllowed=true}）。
+     */
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        Context context = getContext();
+        try {
+            call.resolve(OverlayScheduler.openExactAlarmSettings(context));
+        } catch (Exception error) {
+            JSObject result = new JSObject();
+            result.put("opened", false);
+            result.put("exactAlarmAllowed", WidgetRefreshScheduler.canScheduleExactAlarms(context));
+            result.put("reason", "error");
+            call.resolve(result);
+        }
     }
 
     // ==================================================================
@@ -479,8 +526,11 @@ public class OverlayPlugin extends Plugin {
         result.put("supported", OverlayScheduler.isSupported());
         result.put("overlayAllowed", false);
         result.put("islandEnabled", false);
-        result.put("reminderEnabled", false);
-        result.put("islandMode", OverlayScheduler.MODE_SYSTEM);
+		result.put("reminderEnabled", false);
+	result.put("notificationVibrationEnabled", true);
+	result.put("islandMode", OverlayScheduler.MODE_SYSTEM);
+	result.put("islandStyle", OverlayScheduler.ISLAND_STYLE_CLASSIC);
+	result.put("accent", OverlayScheduler.DEFAULT_ACCENT);
         result.put("prompted", false);
         result.put("needsOverlayPermission", false);
         result.put("leadMinutes", OverlayScheduler.DEFAULT_LEAD_MINUTES);
@@ -493,6 +543,65 @@ public class OverlayPlugin extends Plugin {
         result.put("lastError", "status_unavailable");
         result.put("liveUpdateSupported", false);
         result.put("promotedAllowed", false);
+        result.put("oem", OverlayScheduler.oem());
+        result.put("suggestCustomCapsule", false);
+        return result;
+    }
+
+    /**
+     * 组装胶囊诊断对象：先填安全默认值，再逐项覆盖真实值；任何系统查询异常都不会让
+     * 返回结构缺字段（前端诊断页按固定字段渲染）。
+     */
+    private JSObject buildCapsuleDiagnostics(Context context) {
+        JSObject result = new JSObject();
+        result.put("sdkInt", 0);
+        result.put("androidVersion", "");
+        result.put("manufacturer", "");
+        result.put("brand", "");
+        result.put("model", "");
+        result.put("oem", "other");
+        result.put("notificationsEnabled", false);
+        result.put("liveUpdateSupported", false);
+        result.put("promotedAllowed", false);
+        result.put("overlayAllowed", false);
+        result.put("exactAlarmAllowed", false);
+        result.put("batteryOptimizationIgnored", false);
+        result.put("islandEnabled", false);
+        result.put("islandMode", OverlayScheduler.MODE_SYSTEM);
+        result.put("reminderEnabled", false);
+        result.put("serviceRunning", false);
+        result.put("liveUpdateActive", false);
+        result.put("islandVisible", false);
+        result.put("suggestCustomCapsule", false);
+        try {
+            boolean overlayAllowed = OverlayScheduler.canDrawOverlays(context);
+            boolean liveUpdateSupported = Build.VERSION.SDK_INT >= 36;
+            boolean promotedAllowed = OverlayScheduler.canPostPromotedNotifications(context);
+            result.put("sdkInt", Build.VERSION.SDK_INT);
+            result.put("androidVersion", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+            result.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+            result.put("brand", Build.BRAND == null ? "" : Build.BRAND);
+            result.put("model", Build.MODEL == null ? "" : Build.MODEL);
+            result.put("oem", OverlayScheduler.oem());
+            result.put("notificationsEnabled", OverlayService.areNotificationsEnabled(context));
+            result.put("liveUpdateSupported", liveUpdateSupported);
+            result.put("promotedAllowed", promotedAllowed);
+            result.put("overlayAllowed", overlayAllowed);
+            result.put("exactAlarmAllowed", WidgetRefreshScheduler.canScheduleExactAlarms(context));
+            result.put(
+                "batteryOptimizationIgnored",
+                OverlayScheduler.isIgnoringBatteryOptimizations(context)
+            );
+            result.put("islandEnabled", OverlayScheduler.isIslandEnabled(context));
+            result.put("islandMode", OverlayScheduler.islandMode(context));
+            result.put("reminderEnabled", OverlayScheduler.isReminderEnabled(context));
+            result.put("serviceRunning", OverlayService.isRunning());
+            result.put("liveUpdateActive", OverlayService.isLiveActive());
+            result.put("islandVisible", OverlayService.isIslandVisible());
+            result.put("suggestCustomCapsule", OverlayScheduler.suggestCustomCapsule(context));
+        } catch (Throwable ignored) {
+            // 保留安全默认值：结构完整、不 reject。
+        }
         return result;
     }
 }

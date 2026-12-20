@@ -7,7 +7,7 @@ import {
   getChaoxingErrorInfo,
   isChaoxingSupported,
 } from './chaoxing';
-import type { ChaoxingExam, ChaoxingHomework, ChaoxingSyncResult } from './chaoxing';
+import type { ChaoxingHomework, ChaoxingSyncResult } from './chaoxing';
 
 /**
  * 学习任务平台适配层：统一的数据模型、平台适配器接口、缓存、筛选/排序/时间整理。
@@ -95,7 +95,7 @@ export interface LearningPlatformAdapter {
   status(): Promise<LearningStatus>;
   login(): Promise<LearningStatus>;
   logout(): Promise<void>;
-  fetchTasks(options?: { maxCourses?: number; includeExams?: boolean }): Promise<LearningSnapshot>;
+  fetchTasks(options?: { maxCourses?: number }): Promise<LearningSnapshot>;
   openTask(task: LearningTask): Promise<void>;
 }
 
@@ -430,41 +430,6 @@ function mapHomework(
   return task;
 }
 
-function mapExam(
-  raw: ChaoxingExam,
-  platform: LearningPlatformId,
-  index: number,
-  now: number,
-  seen: Set<string>,
-): LearningTask | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const title = cleanString(raw.title) || '未命名考试';
-  const url = fallbackUrl(raw.url);
-  const task = baseTask(platform);
-  task.type = 'exam';
-  task.title = title;
-  task.courseName = cleanString(raw.courseName);
-  task.examStatus = cleanString(raw.examStatus);
-  task.answerStatus = cleanString(raw.answerStatus);
-  const combined = [task.examStatus, task.answerStatus].filter(Boolean).join(' / ');
-  task.status = cleanString(raw.status) || combined;
-  task.url = url;
-  task.startAt = toIsoOrNull(raw.startAt, now);
-  task.endAt = toIsoOrNull(raw.endAt, now);
-  task.timeText = cleanString(raw.timeText);
-  task.duration = cleanString(raw.duration);
-  task.mode = cleanString(raw.mode);
-  task.id = buildTaskId('exam', raw.id, url, title, index);
-  task.pending = isPendingTask(task, now);
-  if (seen.has(task.id)) {
-    let n = 1;
-    while (seen.has(`${task.id}#${n}`)) n += 1;
-    task.id = `${task.id}#${n}`;
-  }
-  seen.add(task.id);
-  return task;
-}
-
 /**
  * 把原生 fetchTasks 结果整理为统一快照：校验字段、补默认值、规范化时间、计算 pending、
  * 去重、去空。不会抛错；坏数据尽量跳过。
@@ -475,15 +440,10 @@ export function normalizeChaoxingResult(
   now: number = Date.now(),
 ): LearningSnapshot {
   const homeworks = Array.isArray(native?.homeworks) ? native.homeworks : [];
-  const exams = Array.isArray(native?.exams) ? native.exams : [];
   const seen = new Set<string>();
   const tasks: LearningTask[] = [];
   homeworks.forEach((raw, i) => {
     const t = mapHomework(raw, platform, i, now, seen);
-    if (t) tasks.push(t);
-  });
-  exams.forEach((raw, i) => {
-    const t = mapExam(raw, platform, i, now, seen);
     if (t) tasks.push(t);
   });
 
@@ -616,10 +576,15 @@ export function loadLearningCache(platform: LearningPlatformId = 'chaoxing', now
     if (!isRecord(data)) return null;
     if (data.version !== LEARNING_CACHE_VERSION || data.platform !== platform) return null;
     const tasks = Array.isArray(data.tasks)
-      ? data.tasks.filter((t): t is LearningTask => isLearningTask(t, platform)).slice(0, MAX_CACHED_TASKS)
+      ? data.tasks
+          .filter((t): t is LearningTask => isLearningTask(t, platform))
+          .filter((t) => t.type === 'homework')
+          .slice(0, MAX_CACHED_TASKS)
       : [];
     const warnings = Array.isArray(data.warnings)
-      ? data.warnings.filter((w): w is string => typeof w === 'string').slice(0, 50)
+      ? data.warnings
+          .filter((w): w is string => typeof w === 'string' && !w.includes('考试'))
+          .slice(0, 50)
       : [];
     const courses: LearningCourse[] = Array.isArray(data.courses)
       ? data.courses
@@ -719,7 +684,7 @@ export const chaoxingAdapter: LearningPlatformAdapter = {
   async logout(): Promise<void> {
     await chaoxingLogout();
   },
-  async fetchTasks(options?: { maxCourses?: number; includeExams?: boolean }): Promise<LearningSnapshot> {
+  async fetchTasks(options?: { maxCourses?: number }): Promise<LearningSnapshot> {
     const native = await chaoxingFetchTasks(options);
     return normalizeChaoxingResult(native);
   },

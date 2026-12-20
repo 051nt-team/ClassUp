@@ -1495,10 +1495,28 @@ public final class ChaoxingParser {
     }
 
     /** 响应是否像“暂无数据/暂无考试/暂无作业”的空列表页（用于区分空结果与改版失败）。 */
-    public static boolean looksLikeEmptyList(String html) {
-        if (html == null || html.isEmpty()) return false;
-        return html.contains("暂无考试") || html.contains("暂无作业") || html.contains("暂无数据")
-                || html.contains("没有考试") || html.contains("没有作业") || html.contains("暂无记录")
-                || html.contains("暂无内容");
-    }
+	public static boolean looksLikeEmptyList(String html) {
+		if (html == null || html.isEmpty()) return false;
+		return html.contains("暂无考试") || html.contains("暂无作业") || html.contains("暂无数据")
+			|| html.contains("没有考试") || html.contains("没有作业") || html.contains("暂无记录")
+			|| html.contains("暂无内容") || html.contains("暂无考试安排") || html.contains("没有考试安排")
+			|| html.contains("未查询到") || html.contains("查询不到") || html.contains("没有查询到")
+			|| html.contains("暂无相关") || html.contains("暂无符合条件") || html.contains("无符合条件")
+			|| html.contains("没有数据") || html.contains("暂无信息")
+			|| html.contains("共0条") || html.contains("共 0 条") || html.contains("0条数据")
+			|| html.contains("0 条数据");
+	}
+
+	/**
+	 * 响应是否像有效的考试列表页（考试表/考试卡片结构，而不是登录页/改版错误页/空白响应）。
+	 * 1.5.0 起，若全局考试页明显是有效列表但没有任何条目，按「暂无考试」处理，不再误报
+	 * “未从考试接口解析到考试条目”；只有页面不像考试列表、又解析不到条目时才保留 warning。
+	 */
+	public static boolean looksLikeExamListPage(String html) {
+		if (html == null || html.isEmpty()) return false;
+		String lower = html.toLowerCase(Locale.ROOT);
+		return html.contains("考试名称") || html.contains("考试科目") || html.contains("考试时间")
+			|| html.contains("考试状态") || html.contains("考试列表") || html.contains("考试安排")
+			|| lower.contains("datatr") || lower.contains("examlist") || lower.contains("exam-list");
+	}
 }

@@ -54,6 +54,8 @@ export interface UpdateCache {
    */
   lastAttemptAt?: number;
   dismissedVersion?: string;
+  /** 「忽略此版本」：同一版本不再弹更新弹窗，直到出现更新的版本 */
+  ignoredVersion?: string;
   /** 被 GitHub 限流后的退避截止时间（epoch 毫秒）；此之前不再发起自动/手动请求 */
   rateLimitedUntil?: number;
 }
@@ -286,6 +288,12 @@ export function loadUpdateCache(): UpdateCache {
       source.dismissedVersion
     ) {
       cache.dismissedVersion = source.dismissedVersion;
+    }
+    if (
+      typeof source.ignoredVersion === 'string' &&
+      source.ignoredVersion
+    ) {
+      cache.ignoredVersion = source.ignoredVersion;
     }
     if (
       typeof source.rateLimitedUntil === 'number' &&

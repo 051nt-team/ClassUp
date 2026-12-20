@@ -1,241 +1,146 @@
 # ClassUp
 
-一个轻量的 Android 课程表应用：从西安邮电大学教务系统导入课表，支持单双周/拖动调整、今日课程时长进度、课表分享码与二维码、4×2 桌面小组件、学习通作业/考试只读同步、实时胶囊（Android 16+ Live Updates / 厂商流体云等）与悬浮提醒、使用指导、诊断反馈、自定义壁纸/主题/开屏页、时间提醒（到点可在胶囊/悬浮提醒中显示）和 GitHub Release 更新通知。
+轻量 Android 课程表：西安邮电大学（西邮）教务导入、单双周/拖动、今日进度、分享码/二维码、4×2 小组件、学习通只读作业同步、实时胶囊（HUD，Android 16+ Live Updates/厂商胶囊）与悬浮提醒、使用指导、诊断反馈、创意工坊（整体配色/内置桌面图标/胶囊样式）、壁纸/主题/开屏页、动效设置（默认收起）与 GitHub Release 更新通知。
 
-> 本项目与西安邮电大学官方无关。教务导入仅用于个人学习用途。**本项目不提供任何刷课渠道！！！**
+> 与西安邮电大学官方无关；教务导入仅用于个人学习；**不提供任何刷课渠道**。
 
-- **作者**：suiya111
-- **重要贡献者**：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)
-- **邮箱**：2391518106@qq.com
-- **GitHub**：[051nt-team/ClassUp](https://github.com/051nt-team/ClassUp)
+- 作者 suiya111 · 2391518106@qq.com · [GitHub](https://github.com/051nt-team/ClassUp) · [蓝奏云下载（提取码 7fhg）](https://wwbng.lanzouq.com/b01jtn2dhg)
+- 重要贡献者：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)
 
 ## 功能
 
-- **课表**：8 个小节行 + 晚间 2 个小节行；每门课占连续两小节，时间列按大节显示（如 1-2 节 08:00–09:45、9-10 节 18:25–20:10）；支持单双周/非连续周次、1–30 周滑动切换、点击空白格添加、点击课程编辑/删除、冲突检测
-- **拖动与贴纸**：周课表长按课程拖动换天/换节，标准两小节课程自动吸附所属大节，靠近边缘自动滚动，冲突不移动并提示；单双周课程显示「单周 / 双周」贴纸；内容超出屏幕可滚动
-- **底部导航与更多菜单**：底部一行依次是「周课表 / 每日课程 / 学习」三个页签，最右侧是正方形三横杠按钮；导入课表、分享课表、时间提醒、外观、使用指导、诊断反馈收在竖排菜单里
-- **今日进度**：按「已上课程分钟数 / 今日课程总分钟数」计算，显示已上/总分钟数、节数；已结束课程置灰、进行中显示剩余分钟；今天课程结束后隐藏当前/下一节区域；支持按实际日期判断历史课程
-- **教务导入**（仅 Android App）：通过学校统一身份认证拉取本学期课表；必须确认「开学第一周周一」（非周一自动归一），导入成功后跳到当前周；不保存密码
-- **课表分享**：文本分享码、系统分享、复制内容、二维码生成、二维码图片分享、App 内扫码导入；兼容 `CLASSUP-SHARE-V1.` 旧文本码与 `CLASSUP-SHARE-QR1.` 压缩二维码；导入前预览并确认覆盖
-- **桌面小组件（4×2）**：显示今日未上课程、剩余节数、已上/总节数和进度；原生按当前时间重算状态；默认低功耗后台刷新（可能延迟几分钟），「外观 → 桌面小组件」可开启高精度刷新（需要精确闹钟权限）
-- **学习通（只读）**：底部「学习」页签 → 内置 WebView 手动登录 → 同步作业/考试；支持待完成/全部筛选、按时间排序、任务缓存、在带登录态的内置页面打开原页。只支持学习通，接口为非官方只读抓取，**发布前需用真实账号验收**；不提供刷课、刷题、自动答题或自动提交
-- **使用指导**：首次安装/首次升级到 1.4.0 自动展示 9 步基础引导（可跳过），之后可在「更多功能 → 外观 → 设置 → 使用指导」或在更多菜单里随时回放。1.4.1 只更新引导文案，`GUIDE_VERSION` 仍为 `1.4.0`：已读过 1.4.0 引导的用户升级后不会再次自动弹出；新安装或尚未读过引导的用户会看到更新后的文案
-- **诊断与反馈**：本机记录学习通同步/解析失败、更新/HUD 异常等脱敏日志；「更多功能 → 诊断反馈」或「设置 → 诊断与反馈」可查看、复制、发送邮件到 `2391518106@qq.com` 或提交 GitHub Issue；发送前会把完整日志复制到剪贴板，邮件/Issue 只预填精简版（避免手机端 GitHub 链接过长报错）；日志不会自动上传，也不含账号、密码、Cookie、课表或任务正文
-- **实时胶囊与悬浮提醒**：首次使用会询问是否启用；默认使用**系统实时胶囊**（Android 16+ Live Updates，在支持的系统/厂商上显示为状态栏/锁屏胶囊，如流体云、超级岛、原子岛等），不需要悬浮窗权限；不支持的系统可切换为**自定义顶部悬浮胶囊**（需要悬浮窗权限）。上课期间和课前 30 分钟展示当前/下一节课与剩余时间；课前 30 分钟可弹出悬浮提醒卡片。**时间提醒到点**也会显示在胶囊/悬浮提醒中：已开启实时胶囊/悬浮提醒时，系统胶囊模式（Android 16+）发一条临时 `classup_live` 通知（约 15 秒自动消失，是否呈现为系统胶囊/流体云由系统与厂商决定），自定义悬浮模式弹一张悬浮卡片（约 12 秒自动消失）；普通系统本地通知仍保留。入口在「外观 → 实时胶囊与悬浮提醒」，其中新增「测试胶囊」按钮，可按当前模式发一条示例胶囊（系统约 15 秒 / 自定义约 12 秒）检查权限与显示效果
-- **新版本摘要通知**：Android 原生后台按 6/12/24 小时（默认 12 小时）检查 GitHub Release，发现新版本时发一条带摘要的系统通知，点击通知回到 App 查看更新说明；「设置」里可关闭或调整周期，也保留原有前台自动检查与蓝奏云备用下载。检查做限流保护：手动检查 5 分钟冷却（基于本地缓存 `lastCheckedAt`，重启后仍生效，并与原生后台 `lastCheckAt` 共享最近检查时间——任一链路 5 分钟内成功检查过，手动检查只提示剩余秒数、不发起请求；自动检查失败只记 `lastAttemptAt` 用于 24 小时节流，不会占用手动冷却，断网后可立即重试）、前台自动检查 24 小时一次、原生检查过 24 小时内不重复请求；GitHub 返回 403/429 时按 `Retry-After` / `X-RateLimit-Reset` 退避（1 分钟–6 小时），避免耗尽未认证接口额度
-- **启动弹层顺序**：开屏页（如开启）→ 首次使用指导 → 实时胶囊首次询问 → 新版本更新弹窗严格串行；待弹更新会保留到前序弹层结束后再弹出，不会丢失，也不会被实时胶囊询问盖住
-- **外观**：自定义壁纸（本机压缩、不透明/模糊、焦点、淡化）、液态玻璃、主题色盘、开屏页（默认关闭，可自定义图片/3 种样式/预览）；其中的设置页标题为「设置」（1.4.0 起由「关于」更名，1.4.1 保持）
-- **提醒与更新**：一次性/每天/每周本地提醒；到点发送系统本地通知，并在已开启实时胶囊/悬浮提醒时额外显示胶囊/悬浮卡片（见上，双通知为有意保留）；设置里可检查 GitHub Release，启动/回前台自动检查（24 小时一次）；提供蓝奏云备用下载（链接 `https://wwbng.lanzouq.com/b01jtn2dhg`，提取码 `7fhg`）
-- **数据本地优先**：无后端、无账号体系、无统计上报；课程、设置、壁纸、开屏页、任务缓存保存在本机 `localStorage`
+- **课表**：8 小节+晚间 2 小节、连续两小节、大节时间列；单双周/非连续周次、1–30 周、点空白添加/点课编辑删除/冲突检测；长按换天/换节，标准两小节自动吸附大节、靠近边缘自动滚动、冲突不移动并提示；单双周「单周/双周」贴纸。
+- **课程滚动显示**：周课表课名/教室/教师/状态、每日课名/教室/教师、今日面板下一节标题/meta 在溢出时**停在开头 → 缓慢滚动 → 再次显示开头 → 暂停 → 下一轮**（`ScrollingText.vue`+`marquee.ts`：`cycle` 双副本 + gap；周课表 14px/s、每日/今日 16px/s；开头停顿占 25% 周期，`pause=scroll/3`；位移=内容宽+gap；首轮延迟 200ms 起）；1 节紧凑卡隐藏教师（`is-compact`）；单双周贴纸占顶部小条不挤文字；每日行高 `minmax(44px,auto)` 自适应；短文本静态、`title`/aria、reduced-motion 静态、ResizeObserver/字体变化重测、点击不挡。
+- **滚动节奏**：旧版 30–32px/s 无缝循环、暂停在末尾；现改为停在开头（先显示开头若干字），缓慢滚到第二份副本对齐起点（画面再次显示开头）后再停住，循环下一轮；长名停顿约 2.7s（9 字）且周期约 11s；短文本仍静态；`prefers-reduced-motion` 下静态省略。
+- **导航与进度**：底部三页签（周课表/每日课程/学习）+ 三横杠菜单（导入/分享/提醒/设置/创意工坊/指导/诊断反馈/意见反馈）；今日进度按已上/总分钟+节数，已结束置灰、进行中显示剩余分钟，今天课程结束后隐藏当前/下一节区域，历史课程按实际日期判断。
+- **教务导入**（仅 Android）：统一身份认证；确认开学第一周周一（非周一归一），跳当前周；不存密码。
+- **分享**：文本/系统分享/复制/二维码生成与图片分享/App 内扫码；兼容 `CLASSUP-SHARE-V1.` 旧文本码与 `CLASSUP-SHARE-QR1.` 压缩二维码；预览确认覆盖。
+- **小组件（4×2）**：未上课程/剩余节数/已上总/进度；原生按当前时间重算；默认低功耗可能延迟几分钟。**首次启动询问高精度刷新（「去设置开启」）：关闭弹层并打开 App 设置、滚动到「桌面小组件」高精度入口，目标按钮 `.guide-target` 灰色脉冲（`guide-gray-pulse-*` 1.4s）+ `guide-tip-precision`「高精度刷新」；不自动打开系统设置**；在设置点「一键开启」才保存高精度（缺「闹钟和提醒」时自动打开精确闹钟设置）；拒绝写 `classup.widget.precisionPrompted=1`，设置保留一键开启；已开启自动跳过并标记；设置中无开关。
+- **学习通（只读，仅作业）**：「学习」内 WebView 手动登录；只同步作业，**不再检测/展示考试**（移除考试页签、考试标签、考试提示、考试接口请求；旧缓存里的考试条目与考试 warning 自动过滤）；待完成/全部筛选、按时间排序、任务缓存、在带登录态的内置页面打开原页；非官方只读，尚未用真实账号全量验收（发布前需补）；不刷课/刷题/自动答题/提交。
+- **使用指导**：首次或 `GUIDE_VERSION` 变化自动展示（可跳过）、可回放；`GUIDE_VERSION=1.5.0`（不强制重看；文字已同步「耗电行为控制」、胶囊样式与学习通仅作业）；已同步创意工坊、通知震动与胶囊诊断说明。
+- **创意工坊**：更多功能 →「创意工坊」或 设置 →「创意工坊」；**整体风格** 6 套（原味/海盐/暖阳/森野/香芋/极简，切换 CSS 变量并同步推荐主题色）、**主题色** 8 内置 + 自定义（同步到原生主题色胶囊）、**液态玻璃**、**桌面图标** 2 个内置预设（默认蓝 `change-the-color…` 与工坊紫 `an-android-app-icon…`，**不允许上传**）、**胶囊样式** 3 套圆角长条药丸（黑色/浅色/主题色，仅自定义悬浮胶囊；系统胶囊由系统渲染；说明与选项不再使用其他称呼）、以及壁纸/开屏/小组件/胶囊快捷入口。所有改动只保存在本机。
+- **动效**：设置 →「动效」默认收起，可展开；保留拖课落位、今日面板、今日结束态、按压手感、当前时间线、空态与加载、成功反馈、触感震动 8 项，默认全部开启，可逐项关闭并保存在本机 `classup.settings.v1.effects`。
+- **启动弹层**：开屏页（若开启）→ 首次使用指导 → 实时胶囊首次询问 → 高精度刷新首次询问 → 实时更新首次询问 → 新版本更新弹窗严格串行；诊断/反馈/设置/胶囊诊断打开期间待弹更新挂起，关闭后续跑；待弹更新保留到前序结束，不丢失。
+- **诊断与反馈**：本机脱敏日志；更多功能→「诊断反馈」或「设置 → 应用与更新 → 诊断与反馈」查看/复制/邮件 `2391518106@qq.com`/GitHub Issue；完整日志先复制、邮件/Issue 仅预填精简版；不自动上传、不含敏感数据。
+- **意见反馈**：更多功能→「意见反馈」或「设置 → 应用与更新 → 意见反馈」；轻量表单（主题+意见内容），可选复制/邮件/GitHub Issue，**不携带诊断日志**；不含账号/密码/Cookie/课表/任务正文。
+- **实时胶囊与悬浮**：首次询问；默认系统实时胶囊（HUD，Android 16+ Live Updates），不需悬浮窗；**UI 不再建议/推荐自定义悬浮**（HudPrompt 系统胶囊为主按钮、自定义中性；设置/诊断/使用指导无 OEM 建议或切换入口；原生 `suggestCustomCapsule` 与自动 OEM 卡片兜底保留）；首次询问不自动打开系统设置；权限在 设置 →「权限设置」一键打开。**实时更新首次询问（`RealtimePrompt.vue`）**：条件=原生、支持实时胶囊、已启用系统胶囊且系统模式、`promotedAllowed=false`、未问过（`classup.liveUpdate.prompted`）；标题「开启实时更新？」，点「去设置开启」→打开设置、滚动并灰色高亮 `perm-liveupdate` + `guide-tip-liveupdate`「实时更新」（不再用“点这里…”），不自动跳系统设置；点设置里的「实时更新」按钮才打开系统页；拒绝写标记；HUD 未启用/自定义/已允许不弹不标记；之后在设置启用/切系统胶囊且未允许时直接高亮；目标点击/关闭设置/失效/重开清除。上课/课前 30 分钟展示、课前 30 分钟可弹卡片；系统胶囊是否真实呈现由系统/厂商决定。一加设备会在首次胶囊询问、设置和胶囊诊断中提示到系统设置 → 通知与状态栏 → 流体云（实时活动）打开权限。**自定义悬浮胶囊样式在创意工坊设置（参考 Apple 胶囊：黑/浅/主题色药丸）**。
+- **胶囊诊断**：设备/Android/OEM、权限（通知/实时更新/悬浮窗/精确闹钟/耗电行为控制）、开关/服务状态；**「为什么没显示？」按权限自动解释**；测试系统/悬浮（成功「弹出成功」）；模拟课前/上课中/课间+恢复真实课表；**无权限修复/不自动跳设置；不显示 OEM 建议与「切换为自定义悬浮」入口**。
+- **更新与通知**：检查 GitHub Release（启动/回前台自动 24h）；后台 6/12/24h（默认 12）摘要通知、点击回 App、可关/调周期；蓝奏云备用下载 `https://wwbng.lanzouq.com/b01jtn2dhg`（提取码 `7fhg`，不参与版本检测）；**设置 → 应用与更新里「蓝奏云下载」紧邻「GitHub 仓库」，点击时先复制提取码再跳转蓝奏云**（复制走原生 `Clipboard` 插件）；限流：手动 5 分钟冷却、自动 24h 节流、403/429 按 `Retry-After`/`X-RateLimit-Reset` 退避 1 分钟–6 小时；**1.5.0 起 API 403/429 时原生改用 Releases Atom 兜底（不消耗 API 配额），前端 JS 检查被限流时再调用原生 `checkUpdateNow`，不再只显示「请求过于频繁」**；Atom 不含 APK 直链时弹窗退回「前往 GitHub Releases」；旧 `classup-updates` 渠道改为 `classup-updates-v2`（无振动渠道 + 原生震动）；未认证 60 次/小时。**1.5.0 起「发现新版本」弹窗优先显示本机更新内容（`src/changelog.ts`，按目标版本匹配），GitHub 正文仅作兜底；设置 → 应用与更新新增「本版更新内容」入口**。发现新版本弹窗提供「忽略此版本」：同版本不再弹窗，出现更新版本时重新提示。
+- **设置**：壁纸、液态玻璃、主题色盘、开屏页（App 内页面，默认关；图片/3 样式/预览）、创意工坊、动效（默认收起的 8 项开关）、实时胶囊与悬浮（胶囊样式/课前悬浮/通知震动/测试胶囊/诊断）、桌面小组件（高精度一键开启）、**权限设置**（通知/实时更新/悬浮窗/精确闹钟/耗电行为控制 5 个一键打开）、应用与更新（版本/检查更新/本版更新内容/指导/诊断/意见反馈/贡献者/更新通知）；沿革：1.4.0 原「关于」→「设置」；1.4.1「外观」→「设置」、页面内原「设置」区块→「应用与更新」；1.5.0 新增创意工坊；1.5.0 权限入口统一「耗电行为控制」，新增本版更新内容；本版新增可收起的「动效」设置。
 
 ## 操作速查
 
 | 操作 | 位置 |
 |---|---|
-| 切换周课表 / 每日课程 / 学习 | 底部三个页签，或左右滑动底部页签 |
-| 切换周次 / 周几 | 周课表左右滑动 / 每日课程左右滑动，或点星期标签 |
-| 回到当前周 / 设置校历 | 今日进度面板底部点「第 N 周」 |
-| 添加 / 编辑 / 删除 / 移动课程 | 点空白格 / 点课程 / 编辑弹窗删除 / 周课表长按拖动 |
-| 导入课表 / 分享课表 / 时间提醒 / 外观 | 右下角三横杠方形按钮 → 竖排菜单 |
-| 二维码分享 / 扫码导入 | 分享课表 →「生成二维码」；用分享码导入 →「扫码导入」 |
-| 学习通作业 / 考试 | 底部「学习」→ 登录学习通 → 同步 |
-| 桌面小组件 | 今日进度面板 →「＋ 添加桌面小组件」；或长按桌面添加 |
-| 壁纸 / 主题 / 开屏页 / 实时胶囊 / 设置 | 更多菜单 →「外观」 |
-| 检查更新 / 蓝奏云备用下载 | 外观 → 设置；或更新弹窗 |
-| 使用指导 / 回放 | 首次启动自动弹出；更多菜单或「外观 → 设置 → 使用指导」回放 |
-| 诊断与反馈 | 更多菜单 →「诊断反馈」；或「外观 → 设置 → 诊断与反馈」 |
-| 实时胶囊 / 悬浮提醒 | 首次询问时启用；或「外观 → 实时胶囊与悬浮提醒」选择系统胶囊/自定义悬浮 |
-| 测试胶囊 | 「外观 → 实时胶囊与悬浮提醒」→「测试胶囊」（系统约 15 秒 / 自定义约 12 秒示例） |
-| 新版本摘要通知 | 「外观 → 设置 → 新版本摘要通知」开关与检查周期 |
+| 切换周课表 / 每日课程 / 学习 | 底部三页签，或左右滑动底部页签 |
+| 切换周次 / 周几 / 回当前周或设校历 | 周课表/每日课程左右滑动或点星期标签；今日进度面板底部「第 N 周」 |
+| 课程增删改 / 拖动 | 点空白格 / 点课程 / 编辑弹窗删除 / 周课表长按拖动 |
+| 导入 / 分享 / 提醒 / 设置 / 二维码 / 扫码 | 三横杠→竖排菜单；分享课表→「生成二维码」；用分享码导入→「扫码导入」 |
+| 创意工坊（整体风格 / 桌面图标 / 胶囊样式） | 更多功能 →「创意工坊」；或 设置 →「创意工坊」；整体风格/主题色/液态玻璃/图标/Apple 药丸/壁纸/开屏/小组件入口 |
+| 检查更新 / 蓝奏云下载 / 新版本摘要通知 | 设置 → 应用与更新（「蓝奏云下载」在 GitHub 仓库旁，点击复制提取码并跳转）；或更新弹窗；摘要开关与 6/12/24h 周期在应用与更新；GitHub 限流时自动 Atom/原生兜底 |
+| 本版更新内容 / 发现新版本更新说明 | 设置 → 应用与更新 →「本版更新内容」；发现新版本时弹窗优先显示 `src/changelog.ts` 中的同版本内容（可同步到 GitHub Release 正文） |
+| 使用指导回放 / 诊断与反馈 / 意见反馈 | 更多功能，或 设置 → 应用与更新；指导首次/`GUIDE_VERSION` 更新后自动弹；意见反馈为轻量表单（不带日志） |
+| 权限一键打开 / 高精度刷新 | 设置 →「权限设置」5 个一键按钮；设置 →「桌面小组件」一键开启高精度（或首次启动询问「去设置开启」→设置滚动/灰色闪动指引） |
+| 实时胶囊 / 通知震动 / 胶囊诊断 / 测试胶囊 | 设置 → 实时胶囊与悬浮提醒（胶囊样式系统/自定义、课前悬浮提醒、全局「通知震动」、测试胶囊、胶囊诊断） |
 
-## 技术栈
+## 技术栈与目录
 
-Vue 3 + TypeScript + Vite + Capacitor 9（Android）。
-
-- 前端依赖：`@capacitor/local-notifications`、`qrcode`、`fflate`
-- 原生：`com.journeyapps:zxing-android-embedded`（扫码），自定义 Java 插件覆盖教务导入、小组件、系统分享、二维码扫描、学习通、后台更新检查、悬浮窗/灵动岛前台服务、提醒胶囊调度
-- 无 UI 框架、路由、状态库和服务端
-
-原生插件清单、线程/权限/安全边界和取舍见 [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md)。
-
-## 本地运行
-
-```powershell
-npm install
-npm run dev      # 浏览器预览
-npm run build    # 类型检查 + 构建
-npm run sync     # 构建并同步到 android/
-npm run android  # sync 后打开 Android Studio
-```
-
-浏览器预览支持课表、拖动（鼠标长按）、贴纸、二维码生成/导入解析等；教务导入、原生分享/扫码、小组件后台刷新、学习通登录需在 Android App 中使用。
-
-## VS Code 一键适配（Windows 推荐，零配置）
-
-项目已适配 **VS Code 单窗口同时开发 Vue/TS + Android Java**（全部 `android.*`、`androidx.*`、`com.getcapacitor.*`、`com.journeyapps.*`、`R.*` 与 JUnit 均可 **Ctrl+点击跳转、零飘红**），且**绝不干扰 Android Studio**（关掉了会与 AS 冲突的 Gradle 自动导入，也不向仓库写入 `.classpath` / `.project`）。
-
-新拉取仓库后，只需运行 **1 个总任务** 即可完成全部环境与语言服务器适配：
-
-1. 用 VS Code 打开**仓库根目录 `ClassUp/`**（不要只打开 `android/` 子目录）。
-2. 按 `Ctrl+Shift+P` → 输入并选择 **`Tasks: Run Task`** → 点击第一项 **`ClassUp: One-Click Setup (VS Code + Env)`**（也可以直接双击仓库根目录的 `setup-vscode.bat`，或在终端执行 `.\build.ps1 -Setup`）。
-3. 该任务会自动按顺序完成全部准备工作：
-   - 检测 **Node.js LTS**（缺失或过旧时自动通过 `winget` 安装并刷新当前终端 `PATH`）；
-   - 检测 **JDK 21**（缺失时自动通过 `winget` 安装 `Microsoft.OpenJDK.21`；如检测到本机被忽略的 `android/.gradle/config.properties` 误指 VS Code 内置 JRE 会自动修复）；
-   - 检测 **Android SDK**（按 `android/variables.gradle` 自动补齐缺失的 `platform-tools`、对应版本 `platforms` 与 `build-tools`，并生成被忽略的 `android/local.properties`；本机已装好时直接跳过）；
-   - 检测并自动安装推荐扩展 **`redhat.java`**（Language Support for Java by Red Hat）与 **`Vue.volar`**（若本机同时装了 `oracle.oracle-java`，建议在扩展栏对其选择「禁用(工作区)」以免与 `redhat.java` 冲突）；
-   - 自动安装 `npm` 依赖，并运行 `:app:exportVscodeJavaLibs` 将剔除 JDK 21 冲突包后的 `android.jar`、全部编译/测试 JAR 与 Capacitor Java 源码导出到被 `.gitignore` 忽略的 `android/.vscode-libs/`（采用稳定文件名 + SHA-256 增量比对，开着 VS Code 重跑也不会撞文件锁）；
-   - 首次尚未缓存 Gradle 分发包时，自动用**官方 SHA-256 校验 + 国内高速镜像**预热缓存（不改动 `gradle-wrapper.properties`，校验不通过或不可用时自动回退官方源），避免校园网/无代理环境拉 Gradle 卡死。
-4. **如果之前在 VS Code 里打开过本项目**：跑完后按 `Ctrl+Shift+P` 执行一次 **`Java: Clean Java Language Server Workspace`** → **`Restart and delete`**，清除旧版失败的 Gradle 导入缓存即可立即恢复全包跳转。
-
-日常修改 `.java` 源码无需重跑初始化；后续按 `Ctrl+Shift+B` 运行 Debug 构建时，如检测到已初始化 `android/.vscode-libs/`，会在同一次 Gradle 构建中自动增量刷新 `R.jar` 与新增依赖（仅改动 `res/` 或依赖且暂不打包时，也可运行 `ClassUp: Sync VS Code Java IntelliSense` 或双击 `sync-vscode.bat` 快速刷新）。
-
-### VS Code 任务与根目录脚本速查
-
-| VS Code 任务（`Tasks: Run Task`） | 等效命令 / 脚本 | 用途 |
-|---|---|---|
-| **`ClassUp: One-Click Setup (VS Code + Env)`** | `.\build.ps1 -Setup` / `setup-vscode.bat` | **首次打开必跑**：补齐 Node/JDK/Android SDK/推荐扩展 + 依赖 + VS Code Java 跳转 |
-| `ClassUp: Build Debug APK`（`Ctrl+Shift+B` 默认） | `.\build.ps1` / `build.bat` | 构建前端、同步 Capacitor、打包 Debug APK（自动保鲜 VS Code 依赖） |
-| `ClassUp: Build Debug APK and Install` | `.\build.ps1 -Install` | 构建 Debug APK 并安装启动到模拟器/真机 |
-| `ClassUp: Build Release APK (unsigned)` | `.\build.ps1 -Release` | 构建未签名 Release APK |
-| `ClassUp: Build Web Only` | `.\build.ps1 -WebOnly` | 仅构建前端 `dist/`（不触发 Android） |
-| `ClassUp: Sync VS Code Java IntelliSense` | `.\build.ps1 -SyncVscode` / `sync-vscode.bat` | 仅快速增量刷新 `android/.vscode-libs/` |
-
-## 一键构建（Windows）
-
-项目根目录提供 [build.ps1](build.ps1)、[setup-vscode.bat](setup-vscode.bat) 和 [build.bat](build.bat)：
-
-```powershell
-.\build.ps1 -Setup       # 一键初始化环境与 VS Code Java/Vue 适配（新机/首次推荐）
-.\build.ps1              # 构建 Debug APK
-.\build.ps1 -Install     # 构建 Debug APK 并安装到模拟器/真机
-.\build.ps1 -Release     # 构建未签名 Release APK
-.\build.ps1 -WebOnly     # 只构建前端（dist/）
-.\build.ps1 -SyncVscode  # 仅增量刷新 VS Code Java 依赖（android/.vscode-libs/）
-```
-
-也可以双击 `setup-vscode.bat` / `build.bat`，或在 VS Code 中按 `Ctrl+Shift+B` 运行默认构建任务（[.vscode/tasks.json](.vscode/tasks.json) 同时提供一键初始化、安装、Release、WebOnly、增量同步任务）。
-
-脚本会自动检查 Node.js 版本（要求 `^20.19.0` 或 `>=22.12.0`）、查找 JDK 21（`JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JBR 等）和 Android SDK，在依赖缺失或过期时执行 `npm install`，然后构建前端、同步 Capacitor 并调用 Gradle。打包后的 APK 会复制到项目根目录：
-
-- Debug：`ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`
-- Release：`ClassUp-v<version>-unsigned.apk`（仍需自行签名）
-
-多设备时 `-Install` 会自动选择唯一的模拟器；有多个设备时用 `-Device emulator-5554` 指定。其他参数：`-Clean` 在 Gradle 前执行 clean，`-SkipDeps` 跳过依赖检查。
-
-也可以直接用根目录的 `debug.bat` / `release.bat` 打包：两者会先执行 `npm run sync`（构建并同步前端到 `android/`）再调用 Gradle，避免打进旧前端产物；`sync-android.bat` 仍是 `npm install` + `npm run sync`（只同步、不打包）。
-
-> 构建统一使用 **JDK 21**。仓库已移除原先强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；如果仍出现 `jlink executable ...\.vscode\extensions\redhat.java-...\jre\...\bin\jlink.exe does not exist` 或 `Invalid Java installation`，说明本机 Gradle 选到了 VS Code Java 扩展自带 JRE/其他 JDK。优先改用 `.\build.ps1 -Install`（自动设置 JDK 21），或在终端里把 `JAVA_HOME` 指向 JDK 21；也可以在本机用户级 `%USERPROFILE%\.gradle\gradle.properties` 中写入 `org.gradle.java.home=<JDK 21 路径>`（不要提交到仓库）。
->
-> **Android Studio 里构建失败时**：IDE 的 Gradle JDK 会覆盖项目/用户级 `gradle.properties`。到 `Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK` 选择 JDK 21；若当前是 `Gradle local Java home`（`android/.idea/gradle.xml` 的 `#GRADLE_LOCAL_JAVA_HOME`），请同时检查被忽略的本机文件 `android/.gradle/config.properties` 的 `java.home` 是否仍指向旧 JRE（例如 VS Code Red Hat JRE 25），改成 JDK 21 的路径后重新 Sync。`android/gradle.properties` 里的 `org.gradle.java.home` 是机器相关路径，不要提交。
-
-## 构建 Android
-
-环境：Android Studio / Android SDK Platform 37、Platform-Tools、**JDK 21**。命令：
-
-```powershell
-npm install
-npm run sync
-cd android
-.\gradlew.bat assembleDebug
-```
-
-调试包：`android/app/build/outputs/apk/debug/app-debug.apk`。
-
-当前版本 **1.4.1（versionCode 7）**；上一公开版本 1.4.0（versionCode 6）。签名、验收清单、GitHub Release 上传步骤和发布说明见 [docs/RELEASE-1.4.1.md](docs/RELEASE-1.4.1.md)；1.4.0 发布指南保留在 [docs/RELEASE-1.4.0.md](docs/RELEASE-1.4.0.md)。发布新版本时必须递增版本号/Tag，并把签名 APK 作为 Release 资产上传、在正文填写更新说明。
-
-## 目录结构
+Vue 3 + TypeScript + Vite + Capacitor 9（Android）；依赖 `qrcode`、`fflate`、`@capacitor/local-notifications`（仅用于通知权限/渠道、取消旧版排程与删除/编辑时取消旧通知，不再发提醒）、`com.journeyapps:zxing-android-embedded`（扫码）；无 UI 框架/路由/状态库/服务端。自定义 Java 插件见 [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md)（教务/小组件/分享/扫码/学习通/更新/悬浮/统一提醒/创意工坊/剪贴板）。
 
 ```text
-src/
-  App.vue           主页面：课表、进度、拖动、分享、弹窗、手势
-  Guide.vue / guide.ts         首次使用指导与回放
-  HudPrompt.vue / hud.ts       灵动岛首次询问 / 悬浮提醒插件封装
-  DiagnosticsPanel.vue / diagnostics.ts  诊断与反馈
-  external.ts       外部链接（更新/邮件/Issue）统一白名单
-  update-notify.ts  新版本摘要通知插件封装
-  schedule.ts       节次/分组、课程状态、进度、小组件摘要
-  share-code.ts     分享码（V1/QR1）编解码与校验
-  share-qr.ts       二维码容量判断与图片生成
-  learning.ts       学习平台适配器/任务整理/缓存
-  LearningSheet.vue 学习页
-  chaoxing.ts       学习通插件封装
-  update-core.ts    检测更新
-  storage.ts        本地存储
-  splash.ts         开屏页配置
-  sample.ts         默认节次时间与示例课程
-android/app/src/main/java/com/classup/app/
-  *Plugin.java      自定义 Capacitor 插件
-  ScheduleWidget* / Widget*  桌面小组件与后台刷新
-  Chaoxing*         学习通登录/解析/抓取
-  Overlay* / ReminderCapsule*  悬浮提醒 / 灵动岛前台服务与调度、时间提醒胶囊排程
-  UpdateNotify*     后台检查 GitHub 新版本与摘要通知
-docs/               发布指南（RELEASE-*.md）与 Java 审计说明
+目录（节选，完整见仓库）：
+src/  App.vue、changelog.ts、Guide.vue / guide.ts、HudPrompt.vue / hud.ts、PrecisionPrompt.vue、RealtimePrompt.vue、CapsuleDiagnostics.vue、ScrollingText.vue / marquee.ts、workshop.ts、notify.ts、clipboard.ts、motion.ts、types.ts、DiagnosticsPanel.vue / diagnostics.ts、
+      external.ts、update-notify.ts、schedule.ts、share-code.ts、share-qr.ts、learning.ts / LearningSheet.vue、chaoxing.ts、
+      update-core.ts、storage.ts、splash.ts、sample.ts
+android/app/src/main/java/com/classup/app/  *Plugin.java、ScheduleWidget* / Widget*、Chaoxing*、Overlay*、NotificationVibration、UpdateNotify*
+assets/ icon-primary.png / icon-workshop.png（创意工坊图标源）；scripts/ gen-icons.mjs（生成 launcher 图标/启动图）
+docs/ 发布指南（RELEASE-*.md，当前 1.5.0）、Java 审计说明、自定义胶囊方案（CUSTOM-CAPSULE-REDESIGN.md，仅方案未实现）。
 ```
 
-完整目录和实现细节可查看源码注释及 `docs/`。
+## 运行、构建与签名
+
+```powershell
+npm install; npm run dev      # 浏览器预览
+npm run build                 # 类型检查 + 构建
+npm run sync                  # 构建并同步到 android/
+npm run android               # sync 后打开 Android Studio
+```
+
+浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入、原生分享/扫码、小组件刷新、学习通登录需 Android App。
+
+**一键构建**：[build.ps1](build.ps1) / [build.bat](build.bat)：`.\build.ps1`（Debug）、`-Install`（构建+安装）、`-Release`（未签名 Release）、`-WebOnly`（仅 dist/）；或双击 build.bat / VS Code `Ctrl+Shift+B`。脚本查 Node（`^20.19.0` 或 `>=22.12.0`，Capacitor 9 建议 ≥24）、JDK（优先 21，找不到接受 21–24；候选 `JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JDK 等）与 Android SDK；依赖缺失/过期 `npm install`，再构建前端、同步 Capacitor、调 Gradle。APK 复制到根：Debug `ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`；Release `ClassUp-v<version>-unsigned.apk`（仍需签名）。`-Install`：只有一台设备时直接安装；多设备时若只有一台模拟器自动选择，否则用 `-Device emulator-5554` 指定；`-Clean`、`-SkipDeps`。`debug.bat`/`release.bat` 先 `npm run sync` 再 Gradle（产物在 `android/app/build/outputs/apk/`，不复制到根）；`sync-android.bat`=`npm install`+`npm run sync`（只同步）。
+
+**Android 构建**：minSdk 26（Android 8.0+）/ targetSdk 37 / compileSdk 37、AGP（Android Gradle 插件）9.5.3、Gradle 9.9.4；SDK Platform 37、Platform-Tools、Build-Tools 36.0.0、**JDK 21**；`npm run sync` 后 `cd android; .\gradlew.bat assembleDebug`（调试包 `android/app/build/outputs/apk/debug/app-debug.apk`）；Release `.\gradlew.bat clean :app:assembleRelease --console=plain` 生成未签名包（`android/app/build/outputs/apk/release/app-release-unsigned.apk`）；用与旧版本相同的 release keystore/alias 签名后命名为 `ClassUp-v1.5.0.apk`。签名/验证命令（占位符）与排障见 [RELEASE-1.5.0](docs/RELEASE-1.5.0.md)「构建、签名与上传」。
+
+**VS Code Java/Vue LSP**（可选）：`sync-vscode.bat` 或 `.\build.ps1 -SyncVscode`（与 `-Install`/`-Release`/`-WebOnly` 互斥；VS Code 任务 `ClassUp: Sync VS Code Java IntelliSense`，[.vscode/tasks.json](.vscode/tasks.json) 另有 Debug/Install/Release/WebOnly 任务）运行 `:app:exportVscodeJavaLibs` 到 `android/.vscode-libs/`；`.vscode/{settings,extensions}.json` 配套。
+
+> **JDK 21/Gradle 清理（优先 21，兼容 21–24）**：已移除强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；1.4.2 起 `android/gradle.properties` 不再固定 `org.gradle.java.home`，`android/settings.gradle` 去掉 foojay toolchain 插件；AGP 9.5.3 保留已验证。JDK 21 来源：`.\build.ps1` 自动设 `JAVA_HOME`、直接 `gradlew.bat` 用 `JAVA_HOME` 或用户级 `%USERPROFILE%\.gradle\gradle.properties` 的 `org.gradle.java.home`（勿提交）、Android Studio 用 IDE Gradle JDK；jlink/AS 排障见 RELEASE-1.4.2。
+
+当前 **1.5.0（versionCode 10）**；1.5.0 初版（9）、1.4.2（8）、1.4.1（7；**仓库当前没有该 tag，发布前确认 GitHub Release**）、1.4.0（6）。版本在 `package.json`、`package-lock.json`（顶层与 `packages[""]`）、`android/app/build.gradle`；发布递增版本/Tag（`v1.5.0`），签名 APK 作为 Release 资产。详见 [RELEASE-1.5.0](docs/RELEASE-1.5.0.md)。
 
 ## 数据与隐私
 
-- 申请权限：`INTERNET`、`CAMERA`（扫码）、`RECEIVE_BOOT_COMPLETED`、`SCHEDULE_EXACT_ALARM`（可选高精度小组件刷新与提醒胶囊精确触发；未授权自动降级/可能延迟）、`POST_NOTIFICATIONS`、`SYSTEM_ALERT_WINDOW`（仅自定义悬浮胶囊/课前悬浮提醒/自定义模式提醒卡片需要）、`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE`（实时胶囊/悬浮提醒前台服务）
-- 教务账号密码只在导入时用于本次登录；学习通通过内置 WebView 手动登录，不保存密码，Cookie 加密保存在本机
-- 壁纸/开屏图在本机压缩；二维码/分享码未加密，分享时注意范围；相机只用于扫码，图片不上传
-- 检测更新与后台更新通知只请求公开 GitHub API/页面；蓝奏云备用下载用系统浏览器打开；均不上传课表或账号
-- 诊断日志默认只存本机；只有用户点「邮件发送 / GitHub Issue / 复制」才会带出；发送前可预览并再次脱敏，不含账号、密码、Cookie、课表、任务正文或二维码内容
-- 实时胶囊、提醒胶囊与悬浮提醒只读取本机课表和提醒数据，不联网；系统胶囊由系统/厂商渲染，App 仅发布推广型常驻通知与约 15 秒后自动取消的临时提醒通知；提醒胶囊的独立排程仅保存在本机 `SharedPreferences`；悬浮窗权限可随时在系统设置撤销
-- 无统计、广告、第三方数据上报
+- 权限：`INTERNET`、`CAMERA`、`RECEIVE_BOOT_COMPLETED`、`SCHEDULE_EXACT_ALARM`（高精度小组件/提醒，未授权降级）、`POST_NOTIFICATIONS`、`POST_PROMOTED_NOTIFICATIONS`（系统胶囊/实时更新）、`SYSTEM_ALERT_WINDOW`（悬浮窗类）、`FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_SPECIAL_USE`（胶囊/悬浮前台服务）、`VIBRATE`（全局通知震动，普通权限）；合并清单含库自带 `WAKE_LOCK`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；不申请 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。
+- 教务密码仅本次登录；学习通 WebView 手动登录、不存密码、Cookie 加密存本机；壁纸/开屏图本机压缩；二维码/分享码未加密；相机仅扫码。
+- 更新检查/后台通知只请求公开 GitHub API/页面；蓝奏云用系统浏览器；不上传课表/账号。
+- 诊断日志默认仅本机，用户点「邮件/GitHub Issue/复制」才带出；发送前可预览并再次脱敏；不含账号/密码/Cookie/课表/任务正文/二维码内容。
+- 胶囊/提醒/悬浮仅读本机课表与提醒、不联网；系统胶囊由系统/厂商渲染；课程胶囊走 `classup_live`/`classup_hud`，更新摘要走 `classup-updates-v2`；自定义悬浮胶囊样式/主题色/桌面图标偏好存本机（`classup_hud`/`classup_workshop`）；胶囊诊断只读本机、不上传；耗电行为控制/精确闹钟仅只读或跳系统设置；权限可随时在系统设置改/撤销；无统计/广告/第三方上报，课程/设置/壁纸/开屏页/任务缓存存本机 `localStorage`。
 
 ## 已知限制
 
-- 仅适配西安邮电大学当前教务系统；实践课可能不导入；分享码导入需确认开学第一周周一
-- 学习通为非官方只读抓取：接口可能失效，当前未用真实账号完成全量验证；最多 20 门课（硬上限 30），考试解析可能走全校考试表兜底并产生 warnings
-- 二维码默认 M 级、上限约 2200 字符；课程过多时改用文本分享；扫码使用横屏 Camera1 扫描页，个别新设备可能不兼容
-- 小组件后台刷新受 Android Doze/省电策略影响，可能延迟；跨日未打开 App 时显示「打开 App 更新今日课程」
-- 系统分享/图片分享结果由 Android 与目标 App 决定；失败时用「复制内容」兜底
-- 检测更新依赖 GitHub 可访问性；蓝奏云只作备用下载，不参与版本检测
-- 开屏页是 App 内页面（位于系统启动画面之后），默认关闭；`src/sample.ts` 中可调整默认节次时间
-- 系统实时胶囊依赖 Android 16+ Live Updates，并需要用户在系统通知设置中允许本应用「实时更新」；是否显示为流体云/超级岛/原子岛等由系统与厂商决定。**一加流体云、小米超级岛、vivo 原子岛、荣耀灵动胶囊等系统级胶囊如需专用 SDK/白名单，本 App 未接入**；不支持的机型会退化为普通常驻通知，或可切到自定义悬浮胶囊。时间提醒的系统胶囊同样受此限制：临时 `classup_live` 通知约 15 秒自动消失，部分系统上可能只表现为普通通知或无法显示；Android API 37 模拟器已验证通知渠道/字段、约 15 秒自动消失与点击/「知道了」行为，是否在真机/厂商系统显示为系统胶囊尚未验证
-- 自定义悬浮胶囊是 App 自绘的顶部悬浮窗体，兼容旧系统，但需要悬浮窗权限和常驻通知；部分 OEM 省电策略可能限制后台显示/重启后恢复。自定义模式下的时间提醒卡片同样依赖悬浮窗权限，部分 OEM 可能不显示或延迟；模拟器 API 37 已验证基本悬浮卡片路径，真机后台/锁屏/Doze 与 OEM 限制尚未验证
-- 时间提醒到点会同时保留系统本地通知并额外显示胶囊/悬浮提醒（双通知为有意保留，便于通知栏留痕与强提醒）；胶囊提醒需已开启实时胶囊/悬浮提醒并具备通知权限/悬浮窗权限，系统胶囊仅 Android 16+、自定义悬浮需悬浮窗权限；精确闹钟未授权或 Doze/省电策略可能造成延迟；Android 14+ 撤销精确闹钟权限时系统可能结束 App 进程，重新授权后需重新打开 App/下次同步才切回精确排程。提醒排程在新增/删除提醒、启动、回前台时同步，开机/时间变化由系统广播重排；若在系统设置中强行停止 App，需重新打开 App 才能恢复同步与重排。临时提醒胶囊与「测试胶囊」同一时刻只保留最新一条（多条提醒同时到点可能互相替换，系统本地通知仍逐条保留）；模拟器 API 37 已验证通知/悬浮卡片基本路径，App 冷进程到点唤醒、开机/改时间自愈与真机厂商行为尚未验证
-- 新版本摘要通知依赖后台闹钟与 GitHub 可访问性，Doze/省电策略可能延迟；同一版本只提醒一次，关闭通知权限后只保留 App 内更新弹窗
-- GitHub 未认证 API 按 IP 限流（约 60 次/小时，校园网多设备可能共享出口）：App 已限制自动/手动检查频率并在 403/429 时退避；若仍被限流，更新检查会提示稍后再试，不影响下载 APK 与蓝奏云备用下载
-- 诊断日志覆盖学习通同步/解析、更新检查与部分 HUD 异常；未覆盖所有原生崩溃路径，日志不会自动上传
+- 仅适配西邮当前教务；实践课可能不导入；分享码导入需确认第一周周一；可调默认节次时间见 `src/sample.ts`。
+- 学习通非官方只读：接口可能失效，未用真实账号全量验证；最多 20 门（硬上限 30）；**1.5.0 起只同步作业，不再检测/展示考试**（移除考试同步请求、考试页签/标签/提示；旧缓存考试任务与考试 warning 过滤）。
+- 二维码默认 M 级/约 2200 字符；多课用文本；扫码横屏 Camera1，个别新设备不兼容。
+- 小组件受 Doze/省电延迟；跨日未开 App 显示「打开 App 更新今日课程」；高精度刷新需「闹钟和提醒」；分享结果由 Android/目标 App 决定，失败用「复制内容」；复制内容/提取码在 Android 走原生 Clipboard 插件（WebView 自身 clipboard 可能被 ColorOS 拒绝）；更新依赖 GitHub，蓝奏云仅备用下载、不参与版本检测。
+- 系统胶囊依赖 Android 16+ 与允许「实时更新」，形态（流体云/超级岛/原子岛等）由系统/厂商决定；**OnePlus 流体云、小米超级岛、vivo 原子岛、荣耀灵动胶囊等若需厂商专用 SDK/白名单，本 App 均未接入**；不支持时退化为普通常驻通知或自定义悬浮。**真机（OnePlus PLR110，Android 17）**：14:xx 在已授精确闹钟+悬浮窗、耗电行为控制未放行后台时验证关闭 HUD 后冷后台 `path=card`、延迟约 21s（旧证据，环境已变化）；15:11 设备重装后用户曾导入 **16 门真实课表/2 条提醒**（历史证据）；18:55 App 数据再次被重置（非本轮脚本），19:48 真机测试时为空课表/0 提醒，未覆盖用户数据；当时 `promotedAllowed=true`、悬浮窗未授（ColorOS adb 无 `MANAGE_APP_OPS_MODES` 不能改 appops）。1.5.0 真机由用户于 20:59 自行安装较早调试包（`index-DUP-MgXk.js`）并在用，只读检查到整体风格 mono、主题色 #8e7cf3、自定义悬浮开启、胶囊 accent、通知震动开、默认图标；最终 1.5.0 调试包于 21:16:59 在用户使用 QQ 时以同签名覆盖安装（未启动/未打断），偏好保留，launcher 解析默认图标。1.5.0 测试期间真机离线（22:00 左右 adb 无设备），1.5.0 未安装到真机，完整真机自动化未跑。1.4.2 real-qa 真机实测：真实课表滚动/双周贴纸/点击编辑 PASS、高精度首次询问全链路 PASS；实时更新询问与后台卡片本轮 SKIP（分别因 `promotedAllowed=true` 与悬浮窗未授；由模拟器覆盖）。测试以只读/最小交互为主，未覆盖全量；1.4.2 真机历史以 `.research/real-qa` 最新日志/`FINAL.md` 为准。**系统胶囊真机呈现仍待验**；自定义悬浮/卡片需悬浮窗权限与常驻通知，部分 OEM 可能不显示或延迟；锁屏/Doze 表现待验。
+- **课程滚动**：仅溢出时停在开头→慢速移动→再次显示开头→暂停（`cycle` 双副本，周课表 14px/s、每日/今日 16px/s；旧 30–32px/s 无缝 loop 已替换）；短文本静态、reduced-motion 静态；17:32 包布局验证 320/363px 与玻璃主题通过（`course-scroll` 58/58）；1.4.2 19:53 包 `v146-scroll-pause-start` **14/14**（9 字课名：位移 115px、总时长 10.95s、中位 14px/s、开头停 2.92s、回到起点后再停 2.77s）；真机 `v148` 26/26（19:32 包：真实/示例课表开头停在 2.03s 再移动，位移 -50.75px，5.15s 回起点再停）；真机 16:31 真实 16 门课滚动 PASS；贴纸与课名 320px 余量 0–0.3px；`ScrollingText` 仅前端实现。
+- 暂未实现：稍后提醒（snooze）、自定义铃声、重复提醒例外（跳过某次/节假日）、CI；**通知震动已提供全局开关**（更新摘要/课程胶囊/悬浮提醒；关闭后全部不震动）；**创意工坊已提供 6 套整体风格、2 个内置桌面图标、3 套 Apple 胶囊样式**（系统胶囊与厂商样式不可自定义；桌面图标**不允许上传**；仍不支持用户自定义图片/小纸片人，方案 §4.13 仅可行性）；`OverlayService` 未拆分通知/胶囊/卡片模块（技术债）；高精度刷新开启后设置中无关闭开关（如需回退低功耗可在系统设置撤销「闹钟和提醒」）；摘要通知受后台闹钟/GitHub/Doze 影响可能延迟，同版本只提醒一次，关通知权限后仅 App 内弹窗；GitHub 未认证 60 次/小时，已限频并 403/429 退避/Atom 兜底，仍限流时提示稍后再试，不影响 APK/蓝奏云；学习通考试解析未真实账号验证。
+- 诊断日志覆盖学习通同步/解析、更新检查与**部分**实时胶囊（HUD）/提醒异常，未覆盖所有原生崩溃；不自动上传；胶囊诊断仅最近 5 次且仅本机，不代表系统胶囊真实呈现。
 
-## 贡献者
+## 文档索引与归档
 
-感谢以下重要贡献者对本项目的帮助（排名不分先后）：
+| 文档 | 内容 |
+|---|---|
+| [README.md](README.md) | 概览/功能/操作/构建/隐私/限制/更新记录 |
+| [docs/RELEASE-1.5.0.md](docs/RELEASE-1.5.0.md) | **当前版本**发布指南：耗电行为控制/胶囊样式/学习通仅作业/更新内容来源/验收/构建签名/Release 草稿 |
+| [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md) | 原生职责/线程/权限安全/取舍/审计清单 |
+| [docs/CUSTOM-CAPSULE-REDESIGN.md](docs/CUSTOM-CAPSULE-REDESIGN.md) | 自定义悬浮胶囊样式改造方案（**仅方案未实现**；单窗双态「ClassUp 胶囊」、48dp 收起/304dp 展开、NOTICE 互斥、长文本滚动、主题/无障碍、实现映射/分阶段/验收；待后续任务） |
+| 归档：[1.4.2](docs/RELEASE-1.4.2.md) · [1.4.1](docs/RELEASE-1.4.1.md) · [1.4.0](docs/RELEASE-1.4.0.md) · [1.3.0](docs/RELEASE-1.3.0.md) · [1.2.0](docs/RELEASE-1.2.0.md) · [1.1.1](docs/RELEASE-1.1.1.md) · [1.1](docs/RELEASE-1.1.md) | 历史发布指南（保留当时事实） |
 
-- [Tookiiiii](https://github.com/Tookiiiii)
-- [LHM1024](https://github.com/LHM1024)
+> 历史文档保留当时事实与旧称呼（「外观」「关于」、旧 JDK 路径、已被取代的行为），仅加归档横幅与少量勘误说明；以 1.5.0 为准；当前版本发布指南为 `RELEASE-1.5.0.md`，方案文档仍为后续扩展。
+>
+> 历史归档校正：仓库当前没有 `v1.4.1` tag（是否已发布以 GitHub 为准，发布前确认）；v1.2.0 tag 的 `package.json` 仍 1.1.1（发布包由工作树构建）、v1.0.0 tag 与发布包版本/权限不一致；1.1.2/1.2.1/1.3.1 回滚版号未发布（versionCode 4/5/6 实际由 1.2.0/1.3.0/1.4.0 使用）。以上依据各历史指南、tag 与发布包核对；本机审计明细不进仓库。
 
 ## 更新记录
 
-### v1.4.1
-- 时间提醒到点支持在灵动岛/悬浮提醒中显示：系统胶囊模式（Android 16+）发一条约 15 秒自动消失的临时 `classup_live` 通知，自定义悬浮模式弹悬浮卡片；普通系统本地通知仍保留（双通知为有意保留）
-- 新增 `ReminderCapsuleScheduler`：独立 `SharedPreferences` + AlarmManager 排程，支持一次性/每天/每周提醒，开机与系统时间变化后重排
-- `OverlayPlugin` 新增 `syncReminderCapsules`、`testCapsule`；App 在提醒增删/启动/回前台时同步提醒胶囊
-- 「外观 → 实时胶囊与悬浮提醒」新增「测试胶囊」按钮（系统约 15 秒 / 自定义约 12 秒示例）
-- 「设置」页名称保持为「设置」（1.4.0 已由「关于」更名，1.4.1 不变）；使用指导仅更新文案，`GUIDE_VERSION` 仍为 `1.4.0`，已读用户不会再次自动弹出
-- `versionCode` 升级为 7；`versionName` 为 `1.4.1`
+### v1.5.0（versionCode 10）
+- **本版增补**：设置「动效」可收起/8 项默认开启；新版本弹窗「忽略此版本」；课程按实际日期置灰；每日课程切换去跳变；分享按钮 2×2 自适应；关闭双指缩放；一加流体云权限提示。
+- **耗电行为控制**：权限设置入口、不可用提示、诊断标签与状态统一为「耗电行为控制」（不再显示旧称「电池优化」）；底层仍读取 Android 电池优化白名单状态。
+- **学习通仅作业**：移除考试检测/考试页签/考试标签/考试提示/考试接口请求；旧缓存考试任务和考试 warning 不再显示；`fetchTasks` 忽略旧 `includeExams` 参数，返回空 exams 兼容。
+- **胶囊样式命名**：创意工坊「胶囊样式」标题与说明移除旧称呼；三套改名黑色/浅色/主题色胶囊。自定义胶囊固定为圆角长条药丸（22dp/28dp），XML 兜底也改为药丸并在 addView 前按用户样式绘制，不会先出现旧方形圆角。
+- **更新内容来源**：新增 `src/changelog.ts`；「发现新版本」弹窗优先显示同版本本地内容，GitHub 正文作兜底；新增 设置 → 应用与更新 →「本版更新内容」；`resolveUpdateNotes` 单测 6/6。
+- 版本 1.5.0/10、`GUIDE_VERSION` 仍为 1.5.0（不强制重看，指导文字同步）；最终构建 15:10:36（调试）/15:13:17（未签名），assets `index-CVo5pc6P.js` / `index-CkkirgHZ.css`；测试：v151-new 10/11（唯一失败为并发改动后的创意工坊文案断言，未回滚他人改动并保持原样）、v151-changelog-unit 6/6、v150-workshop 22/22、v143 69/69、v144-realtime 57/57、v144-regression 46/46、v146 14/14、final-android 10/10、vib-lifecycle 3/3、final-features-browser 11/11、update-ignore 5/5。真机 OnePlus PLR110 本轮在线但为避免打断用户使用未安装；1.5.0 验收以模拟器为主。详见 RELEASE-1.5.0。
 
-### v1.4.0
-- 底部改为「周课表 / 每日课程 / 学习」三页签 + 右下角无框三横杠方形菜单（导入、分享、提醒、外观、使用指导、诊断反馈）
-- 新增首次使用指导（9 步）与「设置 → 使用指导」回放
-- 新增诊断与反馈：本机脱敏日志、邮件发送至作者邮箱、GitHub Issue、复制；学习通同步提示可直接「反馈此问题」
-- 新增实时胶囊与课前悬浮提醒：默认走 Android 16+ Live Updates/厂商系统胶囊（流体云等），可切换自定义悬浮胶囊兜底；首次使用询问、外观可切换/授权/查看状态
-- 新增新版本摘要通知：后台检查 GitHub Release、系统通知摘要、可关闭/调整 6/12/24 小时周期
-- 学习迁入底部页签内嵌显示，不再占用菜单/弹层；开屏页默认关闭
-- 新增 `OverlayService` 前台服务、`UpdateNotify*` 后台检查组件及对应权限/Receiver；`versionCode` 升级为 6
-- 修复：手动检查更新 5 分钟冷却跨重启生效并与原生后台共享最近检查时间；启动弹层改为严格串行（开屏 → 指导 → 实时胶囊首次询问 → 更新弹窗）；`debug.bat` / `release.bat` 打包前先同步前端
+### v1.5.0 初版（versionCode 9）
+- **创意工坊**：6 套整体配色（CSS 变量 + 推荐主题色）、2 个内置桌面图标（默认新蓝图标 / 工坊紫，**不可上传**）、3 套 Apple 圆角长条胶囊样式（黑/浅/主题色）、主题色/液态玻璃/壁纸/开屏/小组件/胶囊快捷入口；主题色同步原生。
+- **桌面图标**：默认主图标来自 `change-the-color-of-the--classup--lettering-from-t.png`；备用来自 `an-android-app-icon--square-composition--the-word-.png`；activity-alias 切换；1.4.2→1.5.0 覆盖安装落到默认 alias，数据留存。
+- **反馈修复**：学习通考试空页/有效考试列表误报抑制；GitHub API 403/429 时 Releases Atom 兜底，JS 限流时走原生 `checkNow`（诊断 `update-atom-fallback`）；更新摘要渠道 `classup-updates-v2`。
+- 版本 1.5.0/9、`GUIDE_VERSION=1.5.0`；图标由 `scripts/gen-icons.mjs` 生成。最终构建 21:15:14（调试）/21:15:53（未签名），assets `index-Bo7myR40.js` / `index-DiAOsclA.css`；模拟器 v150-workshop 22/22、v150-notify 24/24、v150-native 27/27、v150-update-fallback 4/4、v143 69/69、v144 57/57、regression 68/68、v146 14/14、v14-ui-test 全过。真机用户已自行安装较早 1.5.0 调试包并在用（只读检查：mono 主题 / #8e7cf3 / 自定义悬浮 / accent 胶囊 / 通知震动开）；最终 21:15 包未装真机，完整真机自动化未跑。详见 `RELEASE-1.5.0.md`。
 
-### v1.3.0
-- 课程拖动、边缘自动滚动、单双周贴纸
-- 二维码分享、App 内扫码导入、系统分享修复与二维码图片分享
-- 小组件原生状态重算、后台刷新与高精度开关
-- 学习通作业/考试只读同步与学习页
-- 开屏页默认关闭
+### v1.4.2（versionCode 8）
+- 新增「胶囊诊断」页（状态/最近到点/测试/模拟/恢复/「为什么没弹胶囊？」自动解释）；**UI 去自定义悬浮建议**（HudPrompt 系统胶囊主按钮、自定义中性；设置/诊断/指导无 OEM 建议或切换入口；原生 `suggestCustomCapsule` 与自动 OEM 卡片兜底保留）；提醒编辑/单条胶囊/测试一次；`GUIDE_VERSION=1.4.2`（旧版已读升级后再看一次）。
+- 高精度刷新首次询问改「去设置开启」+设置滚动/`.guide-target` 灰色脉冲/`guide-tip-precision`「高精度刷新」（不自动跳系统设置；设置点「一键开启」才保存并缺权限自动跳「闹钟和提醒」）；**新增实时更新首次询问（`RealtimePrompt.vue`）**：条件=原生/支持实时胶囊/已启用且系统模式/`promotedAllowed=false`/未问过 →「去设置开启」→设置滚动/灰色高亮「实时更新」+`guide-tip-liveupdate`「实时更新」，点设置按钮才打开系统页；**引导提示不再使用“点这里…”字样**；启动串行加入高精度与实时更新；权限统一设置「权限设置」，移除提醒权限条/诊断权限按钮/首次询问自动跳设置；新增意见反馈（菜单+设置，轻量无日志）；测试成功提示「弹出成功」，常驻通知移除「停止实时胶囊」动作。
 
-### v1.2.0
-- 新增开屏页、自定义图片与 3 种样式
-- 检测更新弹窗增加蓝奏云备用下载
+### v1.4.1（7）
 
-历史版本与完整说明见 [docs/RELEASE-1.4.1.md](docs/RELEASE-1.4.1.md)、[docs/RELEASE-1.4.0.md](docs/RELEASE-1.4.0.md)、[docs/RELEASE-1.3.0.md](docs/RELEASE-1.3.0.md)、[docs/RELEASE-1.2.0.md](docs/RELEASE-1.2.0.md)、[docs/RELEASE-1.1.1.md](docs/RELEASE-1.1.1.md)、[docs/RELEASE-1.1.md](docs/RELEASE-1.1.md)。
+### v1.4.0（6）
+- 三页签+三横杠菜单、9 步指导、诊断反馈、实时胶囊与课前悬浮、摘要通知（6/12/24h）、学习内嵌、开屏默认关闭；修复更新冷却跨重启、启动弹层串行、bat 先同步。
+
+### 更早
+- v1.3.0（5）、v1.2.0（4）、v1.1.1（3）、v1.1.0（2）、v1.0.0（1）；变更见下方历史发布指南。
+
+各版本发布指南：[RELEASE-1.5.0](docs/RELEASE-1.5.0.md)、[1.4.2](docs/RELEASE-1.4.2.md)、[1.4.1](docs/RELEASE-1.4.1.md)、[1.4.0](docs/RELEASE-1.4.0.md)、[1.3.0](docs/RELEASE-1.3.0.md)、[1.2.0](docs/RELEASE-1.2.0.md)、[1.1.1](docs/RELEASE-1.1.1.md)、[1.1](docs/RELEASE-1.1.md)。
+
+## 贡献者
+
+感谢以下重要贡献者（排名不分先后）：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)。
