@@ -13,7 +13,7 @@
 - **课程滚动显示**：周课表课名/教室/教师/状态、每日课名/教室/教师、今日面板下一节标题/meta 在溢出时**停在开头 → 缓慢滚动 → 再次显示开头 → 暂停 → 下一轮**（`ScrollingText.vue`+`marquee.ts`：`cycle` 双副本 + gap；周课表 14px/s、每日/今日 16px/s；开头停顿占 25% 周期，`pause=scroll/3`；位移=内容宽+gap；首轮延迟 200ms 起）；1 节紧凑卡隐藏教师（`is-compact`）；单双周贴纸占顶部小条不挤文字；每日行高 `minmax(44px,auto)` 自适应；短文本静态、`title`/aria、reduced-motion 静态、ResizeObserver/字体变化重测、点击不挡。
 - **滚动节奏**：旧版 30–32px/s 无缝循环、暂停在末尾；现改为停在开头（先显示开头若干字），缓慢滚到第二份副本对齐起点（画面再次显示开头）后再停住，循环下一轮；长名停顿约 2.7s（9 字）且周期约 11s；短文本仍静态；`prefers-reduced-motion` 下静态省略。
 - **导航与进度**：底部三页签（周课表/每日课程/学习）+ 三横杠菜单（导入/分享/提醒/设置/创意工坊/指导/诊断反馈/意见反馈）；今日进度按已上/总分钟+节数，已结束置灰、进行中显示剩余分钟，今天课程结束后隐藏当前/下一节区域，历史课程按实际日期判断。
-- **教务导入**（仅 Android）：统一身份认证；确认开学第一周周一（非周一归一），跳当前周；不存密码。
+- **教务导入**：Android/iOS 通过学校统一身份认证；确认开学第一周周一（非周一归一），跳当前周；密码仅在本次请求内存中使用，不保存。
 - **分享**：文本/系统分享/复制/二维码生成与图片分享/App 内扫码；兼容 `CLASSUP-SHARE-V1.` 旧文本码与 `CLASSUP-SHARE-QR1.` 压缩二维码；预览确认覆盖。
 - **小组件（4×2）**：未上课程/剩余节数/已上总/进度；原生按当前时间重算；默认低功耗可能延迟几分钟。**首次启动询问高精度刷新（「去设置开启」）：关闭弹层并打开 App 设置、滚动到「桌面小组件」高精度入口，目标按钮 `.guide-target` 灰色脉冲（`guide-gray-pulse-*` 1.4s）+ `guide-tip-precision`「高精度刷新」；不自动打开系统设置**；在设置点「一键开启」才保存高精度（缺「闹钟和提醒」时自动打开精确闹钟设置）；拒绝写 `classup.widget.precisionPrompted=1`，设置保留一键开启；已开启自动跳过并标记；设置中无开关。
 - **学习通（只读，仅作业）**：「学习」内 WebView 手动登录；只同步作业，**不再检测/展示考试**（移除考试页签、考试标签、考试提示、考试接口请求；旧缓存里的考试条目与考试 warning 自动过滤）；待完成/全部筛选、按时间排序、任务缓存、在带登录态的内置页面打开原页；非官方只读，尚未用真实账号全量验收（发布前需补）；不刷课/刷题/自动答题/提交。
@@ -45,7 +45,7 @@
 
 ## 技术栈与目录
 
-Vue 3 + TypeScript + Vite + Capacitor 9（Android）；依赖 `qrcode`、`fflate`、`@capacitor/local-notifications`（仅用于通知权限/渠道、取消旧版排程与删除/编辑时取消旧通知，不再发提醒）、`com.journeyapps:zxing-android-embedded`（扫码）；无 UI 框架/路由/状态库/服务端。自定义 Java 插件见 [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md)（教务/小组件/分享/扫码/学习通/更新/悬浮/统一提醒/创意工坊/剪贴板）。
+Vue 3 + TypeScript + Vite + Capacitor 9（Android/iOS）；依赖 `qrcode`、`fflate`、`@capacitor/local-notifications`（仅用于通知权限/渠道、取消旧版排程与删除/编辑时取消旧通知，不再发提醒）、`com.journeyapps:zxing-android-embedded`（Android 扫码）；无 UI 框架/路由/状态库/服务端。自定义原生插件职责与安全边界见 [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md)。
 
 ```text
 目录（节选，完整见仓库）：
@@ -66,9 +66,9 @@ npm run sync                  # 构建并同步到 android/
 npm run android               # sync 后打开 Android Studio
 ```
 
-浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入、二维码扫码/图片分享、小组件刷新、学习通登录需 Android App。
+浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入需 Android/iOS App；二维码扫码/图片分享、小组件刷新、学习通登录需 Android App。
 
-**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript。需要 macOS 和 Xcode；首次在 Mac 上运行 `npm install`，之后运行 `npm run ios` 同步资源并打开 Xcode。也可在 Xcode 中打开 `ios/App/App.xcodeproj`，选择签名团队后运行到模拟器或设备。Android 专属原生功能暂不支持 iOS，包括教务导入、学习通、二维码扫码、桌面小组件、悬浮/实时胶囊、桌面图标切换和后台更新通知；对应控件在 iOS 暂不显示或会提示不可用。
+**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript，教务导入已接入 iOS 原生插件（尚待 Xcode/学校账号端到端验收）。需要 macOS 和 Xcode；首次在 Mac 上运行 `npm install`，之后运行 `npm run ios` 同步资源并打开 Xcode。也可在 Xcode 中打开 `ios/App/App.xcodeproj`，选择签名团队后运行到模拟器或设备。Android 专属原生功能暂不支持 iOS，包括学习通、二维码扫码、桌面小组件、悬浮/实时胶囊、桌面图标切换和后台更新通知；对应控件在 iOS 暂不显示或会提示不可用。
 
 **一键构建**：[build.ps1](build.ps1) / [build.bat](build.bat)：`.\build.ps1`（Debug）、`-Install`（构建+安装）、`-Release`（未签名 Release）、`-WebOnly`（仅 dist/）；或双击 build.bat / VS Code `Ctrl+Shift+B`。脚本查 Node（`^20.19.0` 或 `>=22.12.0`，Capacitor 9 建议 ≥24）、JDK（优先 21，找不到接受 21–24；候选 `JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JDK 等）与 Android SDK；依赖缺失/过期 `npm install`，再构建前端、同步 Capacitor、调 Gradle。APK 复制到根：Debug `ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`；Release `ClassUp-v<version>-unsigned.apk`（仍需签名）。`-Install`：只有一台设备时直接安装；多设备时若只有一台模拟器自动选择，否则用 `-Device emulator-5554` 指定；`-Clean`、`-SkipDeps`。`debug.bat`/`release.bat` 先 `npm run sync` 再 Gradle（产物在 `android/app/build/outputs/apk/`，不复制到根）；`sync-android.bat`=`npm install`+`npm run sync`（只同步）。
 

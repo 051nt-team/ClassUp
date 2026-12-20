@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import packageInfo from '../package.json';
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { isAndroidPlatform } from './platform';
 import { DAYS, PERIODS, SAMPLE_COURSES } from './sample';
 import type { Course } from './types';
@@ -1562,8 +1562,8 @@ async function submitImport() {
     return;
   }
   importSemesterStart.value = normalizedStart;
-  if (!isAndroidPlatform()) {
-    importError.value = '导入课表目前仅支持安卓端';
+  if (!Capacitor.isPluginAvailable('JwxtImport')) {
+    importError.value = '当前平台暂不支持教务系统导入';
     return;
   }
   importLoading.value = true;

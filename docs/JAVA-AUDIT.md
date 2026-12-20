@@ -7,7 +7,7 @@
 | 文件 | 职责 |
 |---|---|
 | `MainActivity.java` | BridgeActivity 入口；`super.onCreate()` 前注册 10 个自定义插件（含 `ClipboardPlugin`、`WorkshopPlugin`）；启动时 `WorkshopPlugin.ensureLauncherIcon` 对账桌面图标 alias |
-| `JwxtImportPlugin.java` | 教务 SSO 登录、RSA 加密密码、拉取课表 JSON |
+| `JwxtImportPlugin.java` / `ios/App/App/JwxtImportPlugin.swift` | Android/iOS 教务 SSO 登录、RSA 加密密码、拉取课表 JSON |
 | `ScheduleWidgetPlugin.java` | 前端写小组件摘要/进度、触发刷新、`requestPinAppWidget` |
 | `ScheduleWidgetProvider.java` | AppWidgetProvider：RemoteViews 渲染 4×2 小组件，每次刷新按当前时间重算 |
 | `WidgetRecompute.java` | 纯 Java 小组件时间/状态/进度重算与排程规划（可 JVM 单测） |
@@ -29,6 +29,10 @@
 | `NotificationVibration.java`（新） | 全局通知震动偏好（`classup_notifications.vibration_enabled`）+ 300ms 原生震动 helper（API 33+ `USAGE_NOTIFICATION`，低版本回退） |
 | `WorkshopPlugin.java`（新） | 创意工坊桌面图标：`getStatus`/`setLauncherIcon`，通过 `MainActivityIconDefault`/`MainActivityIconWorkshop` activity-alias 切换并持久化 `classup_workshop.launcher_icon`；启动 `ensureLauncherIcon` 对账；图标只内置两款，拒绝其他值 |
 | `android/app/build.gradle` / `.vscode/*` | `exportVscodeJavaLibs` 任务（`-SyncVscode`/`sync-vscode.bat`）导出依赖到 `android/.vscode-libs/`；`.vscode/{settings,extensions,tasks}.json` 配 redhat.java、Vue.volar 与 Sync 任务 |
+
+### iOS 教务导入
+
+`JwxtImportPlugin.swift` 保持 Android 插件的 `importTimetable({ username, password }) -> { data }` 契约，由 `ClassUpBridgeViewController` 注册。请求使用仅存于内存的 ephemeral `URLSession`，只允许学校统一认证与教务域名跳转；密码通过学校运行时提供的 RSA 公钥以 PKCS#1 v1.5 加密，未写入持久化存储或日志。iOS 原生编译及学校账号端到端流程尚未在本开发环境验收，发布前需在 Xcode 和真实设备上验证。
 
 > 1.4.2 第二版 UI 改版的前端文件：`src/PrecisionPrompt.vue`、`RealtimePrompt.vue`、`ScrollingText.vue`、`marquee.ts`、`clipboard.ts`、`HudPrompt.vue`、`guide.ts`、`CapsuleDiagnostics.vue`、`App.vue`、`DiagnosticsPanel.vue`、`diagnostics.ts`；原生：`OverlayService` 移除常驻通知「停止实时胶囊/停止悬浮」动作（`stopPendingIntent` 不再挂到通知）；`OverlayScheduler`/`OverlayPlugin` 暴露开关；新增 `ClipboardPlugin`。`docs/CUSTOM-CAPSULE-REDESIGN.md`（406 行/约 67.5KB）仅方案未实现，不参与构建。
 
