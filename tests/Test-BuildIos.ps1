@@ -239,6 +239,9 @@ try {
         Assert-Match $pbx 'ClassUpWidget\.appex in Embed App Extensions' 'Widget embed phase is missing.'
         Assert-Match $pbx 'dstSubfolderSpec = 13' 'Widget embed phase is not PlugIns.'
         Assert-Match $pbx 'MARKETING_VERSION = 1\.5\.0;' 'Widget/App marketing version is missing.'
+        Assert-Match $pbx 'INFOPLIST_FILE = WidgetExtension/Info\.plist;' 'Widget custom Info.plist setting is missing.'
+        Assert-Match $pbx 'GENERATE_INFOPLIST_FILE = NO;' 'Widget generated Info.plist should be disabled.'
+        Assert-True ($pbx -notmatch 'INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier') 'Obsolete generated NSExtension setting is still present.'
         Assert-Match $pbx 'CODE_SIGN_ENTITLEMENTS = App/App\.entitlements' 'App entitlements setting is missing.'
         Assert-Match $pbx 'CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension\.entitlements' 'Widget entitlements setting is missing.'
     }
@@ -247,6 +250,10 @@ try {
         $appInfo = Get-Content -LiteralPath (Join-Path $script:ProjectRoot 'ios\App\App\Info.plist') -Raw
         Assert-Match $appInfo '<string>arm64</string>' 'App Info.plist must require arm64.'
         Assert-True ($appInfo -notmatch '<string>armv7</string>') 'App Info.plist still requires obsolete armv7.'
+        $widgetInfo = Get-Content -LiteralPath (Join-Path $script:ProjectRoot 'ios\App\WidgetExtension\Info.plist') -Raw
+        Assert-Match $widgetInfo '<key>NSExtension</key>' 'Widget Info.plist is missing NSExtension.'
+        Assert-Match $widgetInfo '<key>NSExtensionPointIdentifier</key>' 'Widget Info.plist is missing NSExtensionPointIdentifier.'
+        Assert-Match $widgetInfo '<string>com\.apple\.widgetkit-extension</string>' 'Widget extension point is not configured.'
         foreach ($relative in @('ios\App\App\App.entitlements', 'ios\App\WidgetExtension\WidgetExtension.entitlements')) {
             $text = Get-Content -LiteralPath (Join-Path $script:ProjectRoot $relative) -Raw
             Assert-Match $text '<key>com\.apple\.security\.application-groups</key>' ('Missing App Group key in ' + $relative)

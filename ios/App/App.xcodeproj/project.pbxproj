@@ -49,6 +49,7 @@
 		D12B3C4D5E6F708192A3B4E1 /* ScheduleWidgetPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleWidgetPlugin.swift; sourceTree = "<group>"; };
 		D12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassUpScheduleWidget.swift; sourceTree = "<group>"; };
 		D12B3C4D5E6F708192A3B4E4 /* ClassUpWidget.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = ClassUpWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A12B3C4D5E6F708192A3B4F4 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -109,6 +110,7 @@
 			isa = PBXGroup;
 			children = (
 				D12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift */,
+				A12B3C4D5E6F708192A3B4F4 /* Info.plist */,
 			);
 			path = WidgetExtension;
 			sourceTree = "<group>";
@@ -470,9 +472,9 @@
 				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WidgetExtension/Info.plist;
 				MARKETING_VERSION = 1.5.0;
-				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -493,9 +495,9 @@
 				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WidgetExtension/Info.plist;
 				MARKETING_VERSION = 1.5.0;
-				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
