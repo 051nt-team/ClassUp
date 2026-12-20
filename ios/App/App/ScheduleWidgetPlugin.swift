@@ -6,7 +6,7 @@ import WidgetKit
 public final class ScheduleWidgetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ScheduleWidgetPlugin"
     public let jsName = "ScheduleWidget"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "updateSchedule", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearSchedule", returnType: CAPPluginReturnPromise)
     ]

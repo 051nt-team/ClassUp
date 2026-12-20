@@ -16,7 +16,7 @@ private struct OpenExternalFailure: Error {
 public final class OpenExternalPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "OpenExternalPlugin"
     public let jsName = "OpenExternal"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "openUrl", returnType: CAPPluginReturnPromise)
     ]
 

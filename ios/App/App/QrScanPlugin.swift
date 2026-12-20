@@ -174,7 +174,7 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
 public final class QrScanPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "QrScanPlugin"
     public let jsName = "QrScan"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "scan", returnType: CAPPluginReturnPromise)
     ]
 

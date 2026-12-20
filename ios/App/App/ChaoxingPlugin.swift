@@ -192,7 +192,7 @@ private final class ChaoxingBrowserViewController: UIViewController, WKNavigatio
 public final class ChaoxingPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ChaoxingPlugin"
     public let jsName = "Chaoxing"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "login", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logout", returnType: CAPPluginReturnPromise),
@@ -377,7 +377,7 @@ public final class ChaoxingPlugin: CAPPlugin, CAPBridgedPlugin {
         guard base.status == 200 else {
             throw ChaoxingFailure("NETWORK", "无法连接学习通（HTTP \(base.status)），请稍后重试")
         }
-        let fid = Self.capture(#"(?i)\bfid\s*[:=]\s*["']?([A-Za-z0-9_-]+)"#, in: Self.string(base.body))
+        let fid = Self.capture(#"(?i)\bfid\s*[:=]\s*["']?([A-Za-z0-9_-]+)"#, in: Self.string(base.body)) ?? ""
 
         let courseForm = Data(Self.courseListForm.utf8)
         var parsedCourses = [ChaoxingCourseRecord]()
@@ -853,10 +853,12 @@ public final class ChaoxingPlugin: CAPPlugin, CAPBridgedPlugin {
         for key in keys {
             let escaped = NSRegularExpression.escapedPattern(for: key)
             let inputPattern = #"(?is)<input\b[^>]*(?:id|name)\s*=\s*["']\#(escaped)["'][^>]*>"#
-            if let tag = matches(inputPattern, in: html).first,
-               let value = attribute("value", in: tag), !value.isEmpty {
-                result[key.lowercased()] = unescape(value)
-                continue
+            if let tagMatch = matches(inputPattern, in: html).first {
+                let tag = group(0, from: tagMatch, in: html)
+                if let value = attribute("value", in: tag), !value.isEmpty {
+                    result[key.lowercased()] = unescape(value)
+                    continue
+                }
             }
             let scriptPattern = #"(?is)["']?\#(escaped)["']?\s*[:=]\s*["']([^"']{1,512})["']"#
             if let value = capture(scriptPattern, in: html), !value.isEmpty {
@@ -896,7 +898,8 @@ public final class ChaoxingPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if blocks.isEmpty {
             let anchorPattern = #"(?is)<a\b[^>]*href\s*=\s*["']([^"']*(?:work/task|work/view|workId=|workid=|/work/do|work-ans)[^"']*)["'][^>]*>[\s\S]*?</a>"#
-            for anchor in matches(anchorPattern, in: html) {
+            for anchorMatch in matches(anchorPattern, in: html) {
+                let anchor = group(0, from: anchorMatch, in: html)
                 guard let href = capture(#"(?is)href\s*=\s*["']([^"']+)["']"#, in: anchor),
                       let url = normalizePageURL(href, baseHost: baseHost)
                 else { continue }
@@ -977,7 +980,7 @@ public final class ChaoxingPlugin: CAPPlugin, CAPBridgedPlugin {
             parts.hour = hour
             parts.minute = minute
             if let date = Calendar(identifier: .gregorian).date(from: parts) {
-                return (formatDate(date), cleanText(match), false, date < Date())
+                return (formatDate(date), cleanText(group(0, from: match, in: text)), false, date < Date())
             }
         }
         return (nil, "", false, false)

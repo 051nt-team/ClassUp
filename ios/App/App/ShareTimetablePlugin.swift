@@ -81,7 +81,7 @@ private final class ShareFileItem: NSObject, UIActivityItemSource {
 public final class ShareTimetablePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ShareTimetablePlugin"
     public let jsName = "ShareTimetable"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "shareText", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareImage", returnType: CAPPluginReturnPromise)
     ]
@@ -194,9 +194,9 @@ public final class ShareTimetablePlugin: CAPPlugin, CAPBridgedPlugin {
         if let slash = name.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
             name = String(name[name.index(after: slash)...])
         }
-        name = String(name.map { character in
+        name = String(name.map { character -> String in
             character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-                || "\\/:*?\"<>|".contains(character) ? "_" : character
+                || "\\/:*?\"<>|".contains(character) ? "_" : String(character)
         }.joined().prefix(maxFileNameLength))
         while name.hasPrefix(".") { name.removeFirst() }
         guard !name.isEmpty else { return defaultImageName }

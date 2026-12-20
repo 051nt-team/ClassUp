@@ -5,7 +5,7 @@ import UIKit
 public final class ClipboardPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ClipboardPlugin"
     public let jsName = "Clipboard"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "copy", returnType: CAPPluginReturnPromise)
     ]
 

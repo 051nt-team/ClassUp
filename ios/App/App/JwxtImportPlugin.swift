@@ -32,7 +32,7 @@ private final class JwxtRedirectBlocker: NSObject, URLSessionTaskDelegate {
 public final class JwxtImportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "JwxtImportPlugin"
     public let jsName = "JwxtImport"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "importTimetable", returnType: CAPPluginReturnPromise)
     ]
 
@@ -131,7 +131,7 @@ public final class JwxtImportPlugin: CAPPlugin, CAPBridgedPlugin {
         guard policyResponse.status == 200 else {
             throw JwxtImportFailure("获取登录配置失败")
         }
-        let policy = try parseJSONObject(policyResponse.body)
+        let policy = try Self.parseJSONObject(policyResponse.body)
         guard
             let data = policy["data"] as? [String: Any],
             let parameters = data["param"] as? [String: Any],
@@ -173,7 +173,7 @@ public final class JwxtImportPlugin: CAPPlugin, CAPBridgedPlugin {
         guard loginResponse.status == 200 else {
             throw JwxtImportFailure("登录请求失败")
         }
-        let login = try parseJSONObject(loginResponse.body)
+        let login = try Self.parseJSONObject(loginResponse.body)
         guard Self.stringValue(login["code"]) == "0" else {
             throw JwxtImportFailure(
                 Self.stringValue(login["msg"]).isEmpty
