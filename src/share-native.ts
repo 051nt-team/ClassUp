@@ -23,7 +23,7 @@ export const ShareTimetableNative =
 /** 打开原生相机扫描二维码；用户取消时抛出可识别的“已取消扫码” */
 export async function scanQrCode(prompt?: string): Promise<string> {
   if (!Capacitor.isPluginAvailable('QrScan')) {
-    throw new Error('二维码扫码目前仅支持安卓端');
+    throw new Error('二维码扫码目前仅支持 ClassUp 安卓和 iOS 端');
   }
   const result = await QrScan.scan(
     prompt ? { prompt } : undefined,
@@ -43,7 +43,7 @@ export async function shareQrImage(
   title = '分享课表二维码',
 ): Promise<void> {
   if (!Capacitor.isPluginAvailable('ShareTimetable')) {
-    throw new Error('二维码图片分享目前仅支持安卓端');
+    throw new Error('当前环境不支持二维码图片分享');
   }
   if (!imageDataUrl.startsWith('data:image/png;base64,')) {
     throw new Error('二维码图片格式不正确');

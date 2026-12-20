@@ -66,9 +66,9 @@ npm run sync                  # 构建并同步到 android/
 npm run android               # sync 后打开 Android Studio
 ```
 
-浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入需 Android/iOS App；二维码扫码/图片分享、小组件刷新、学习通登录需 Android App。
+浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入、学习通同步、二维码图片分享和扫码需 Android/iOS App；小组件刷新需 Android/iOS App。
 
-**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript，教务导入已接入 iOS 原生插件（尚待 Xcode/学校账号端到端验收）。需要 macOS 和 Xcode；首次在 Mac 上运行 `npm install`，之后运行 `npm run ios` 同步资源并打开 Xcode。也可在 Xcode 中打开 `ios/App/App.xcodeproj`，选择签名团队后运行到模拟器或设备。Android 专属原生功能暂不支持 iOS，包括学习通、二维码扫码、桌面小组件、悬浮/实时胶囊、桌面图标切换和后台更新通知；对应控件在 iOS 暂不显示或会提示不可用。
+**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript；教务导入、学习通只读作业同步、系统分享（文本/二维码图片）、二维码扫码、原生剪贴板、外部链接打开和 WidgetKit 今日课程小组件已接入，尚待 Xcode/真实账号/设备端到端验收。学习通登录由用户在内置 WKWebView 手动完成，应用不读取或保存密码；仅抓取课程和作业，不同步考试、不提交作业。小组件通过 App Groups 在 App 与 Widget 扩展间共享数据，WidgetKit 刷新由系统调度，不能保证 Android 式精确刷新。仓库的 `Build iOS IPA` GitHub Actions 可手动构建并上传未签名 IPA；之后由侧载工具签名。使用 SideStore 免费签名时，App Groups 与 Widget 扩展能否签名、安装和运行取决于其 provisioning/entitlement 支持；若权限被剥离，小组件无法读取课表。悬浮/实时胶囊、桌面图标切换和后台更新通知仍待 iOS 对应实现；其中 iOS 后台与浮层行为受系统限制，无法完全照搬 Android。
 
 **一键构建**：[build.ps1](build.ps1) / [build.bat](build.bat)：`.\build.ps1`（Debug）、`-Install`（构建+安装）、`-Release`（未签名 Release）、`-WebOnly`（仅 dist/）；或双击 build.bat / VS Code `Ctrl+Shift+B`。脚本查 Node（`^20.19.0` 或 `>=22.12.0`，Capacitor 9 建议 ≥24）、JDK（优先 21，找不到接受 21–24；候选 `JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JDK 等）与 Android SDK；依赖缺失/过期 `npm install`，再构建前端、同步 Capacitor、调 Gradle。APK 复制到根：Debug `ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`；Release `ClassUp-v<version>-unsigned.apk`（仍需签名）。`-Install`：只有一台设备时直接安装；多设备时若只有一台模拟器自动选择，否则用 `-Device emulator-5554` 指定；`-Clean`、`-SkipDeps`。`debug.bat`/`release.bat` 先 `npm run sync` 再 Gradle（产物在 `android/app/build/outputs/apk/`，不复制到根）；`sync-android.bat`=`npm install`+`npm run sync`（只同步）。
 
@@ -83,7 +83,7 @@ npm run android               # sync 后打开 Android Studio
 ## 数据与隐私
 
 - 权限：`INTERNET`、`CAMERA`、`RECEIVE_BOOT_COMPLETED`、`SCHEDULE_EXACT_ALARM`（高精度小组件/提醒，未授权降级）、`POST_NOTIFICATIONS`、`POST_PROMOTED_NOTIFICATIONS`（系统胶囊/实时更新）、`SYSTEM_ALERT_WINDOW`（悬浮窗类）、`FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_SPECIAL_USE`（胶囊/悬浮前台服务）、`VIBRATE`（全局通知震动，普通权限）；合并清单含库自带 `WAKE_LOCK`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；不申请 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。
-- 教务密码仅本次登录；学习通 WebView 手动登录、不存密码、Cookie 加密存本机；壁纸/开屏图本机压缩；二维码/分享码未加密；相机仅扫码。
+- 教务密码仅本次登录；学习通由用户在 WebView 手动登录、不存密码；Android 使用 Keystore 加密保存 Cookie，iOS 使用 WKWebView 持久 Cookie 存储并在原生请求中按域名发送；壁纸/开屏图本机压缩；二维码/分享码未加密；相机仅扫码。
 - 更新检查/后台通知只请求公开 GitHub API/页面；蓝奏云用系统浏览器；不上传课表/账号。
 - 诊断日志默认仅本机，用户点「邮件/GitHub Issue/复制」才带出；发送前可预览并再次脱敏；不含账号/密码/Cookie/课表/任务正文/二维码内容。
 - 胶囊/提醒/悬浮仅读本机课表与提醒、不联网；系统胶囊由系统/厂商渲染；课程胶囊走 `classup_live`/`classup_hud`，更新摘要走 `classup-updates-v2`；自定义悬浮胶囊样式/主题色/桌面图标偏好存本机（`classup_hud`/`classup_workshop`）；胶囊诊断只读本机、不上传；耗电行为控制/精确闹钟仅只读或跳系统设置；权限可随时在系统设置改/撤销；无统计/广告/第三方上报，课程/设置/壁纸/开屏页/任务缓存存本机 `localStorage`。

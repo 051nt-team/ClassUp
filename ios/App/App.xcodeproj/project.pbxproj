@@ -15,6 +15,14 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		A12B3C4D5E6F708192A3B4C5 /* JwxtImportPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4C5 /* JwxtImportPlugin.swift */; };
+		A12B3C4D5E6F708192A3B4D6 /* ChaoxingPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4D6 /* ChaoxingPlugin.swift */; };
+		A12B3C4D5E6F708192A3B4D7 /* ShareTimetablePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4D7 /* ShareTimetablePlugin.swift */; };
+		A12B3C4D5E6F708192A3B4D8 /* QrScanPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4D8 /* QrScanPlugin.swift */; };
+		A12B3C4D5E6F708192A3B4D9 /* ClipboardPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4D9 /* ClipboardPlugin.swift */; };
+		A12B3C4D5E6F708192A3B4DA /* OpenExternalPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4DA /* OpenExternalPlugin.swift */; };
+		A12B3C4D5E6F708192A3B4E1 /* ScheduleWidgetPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4E1 /* ScheduleWidgetPlugin.swift */; };
+		A12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift */; };
+		A12B3C4D5E6F708192A3B4E3 /* ClassUpWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D12B3C4D5E6F708192A3B4E4 /* ClassUpWidget.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		9575E845302683A8004C1ED7 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9575E844302683A6004C1ED7 /* App.swift */; };
 		9575E847302683C1004C1ED7 /* CapacitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9575E846302683BC004C1ED7 /* CapacitorView.swift */; };
 		9575E849302683D7004C1ED7 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9575E848302683D5004C1ED7 /* SceneDelegate.swift */; };
@@ -33,6 +41,14 @@
 		9575E846302683BC004C1ED7 /* CapacitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapacitorView.swift; sourceTree = "<group>"; };
 		9575E848302683D5004C1ED7 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		D12B3C4D5E6F708192A3B4C5 /* JwxtImportPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JwxtImportPlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4D6 /* ChaoxingPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChaoxingPlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4D7 /* ShareTimetablePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareTimetablePlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4D8 /* QrScanPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QrScanPlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4D9 /* ClipboardPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4DA /* OpenExternalPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenExternalPlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4E1 /* ScheduleWidgetPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleWidgetPlugin.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassUpScheduleWidget.swift; sourceTree = "<group>"; };
+		D12B3C4D5E6F708192A3B4E4 /* ClassUpWidget.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = ClassUpWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -51,6 +67,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3061FED79650016851F /* App */,
+				A12B3C4D5E6F708192A3B4E5 /* WidgetExtension */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -59,6 +76,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				D12B3C4D5E6F708192A3B4E4 /* ClassUpWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -68,6 +86,12 @@
 			children = (
 				9575E846302683BC004C1ED7 /* CapacitorView.swift */,
 				D12B3C4D5E6F708192A3B4C5 /* JwxtImportPlugin.swift */,
+				D12B3C4D5E6F708192A3B4D6 /* ChaoxingPlugin.swift */,
+				D12B3C4D5E6F708192A3B4D7 /* ShareTimetablePlugin.swift */,
+				D12B3C4D5E6F708192A3B4D8 /* QrScanPlugin.swift */,
+				D12B3C4D5E6F708192A3B4D9 /* ClipboardPlugin.swift */,
+				D12B3C4D5E6F708192A3B4DA /* OpenExternalPlugin.swift */,
+				D12B3C4D5E6F708192A3B4E1 /* ScheduleWidgetPlugin.swift */,
 				9575E844302683A6004C1ED7 /* App.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
@@ -81,6 +105,14 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		A12B3C4D5E6F708192A3B4E5 /* WidgetExtension */ = {
+			isa = PBXGroup;
+			children = (
+				D12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift */,
+			);
+			path = WidgetExtension;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -91,10 +123,12 @@
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
+				A12B3C4D5E6F708192A3B4E6 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A12B3C4D5E6F708192A3B4EB /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -104,7 +138,44 @@
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A12B3C4D5E6F708192A3B4F0 /* ClassUpWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A12B3C4D5E6F708192A3B4F3 /* Build configuration list for PBXNativeTarget "ClassUpWidget" */;
+			buildPhases = (
+				A12B3C4D5E6F708192A3B4E7 /* Sources */,
+				A12B3C4D5E6F708192A3B4E8 /* Frameworks */,
+				A12B3C4D5E6F708192A3B4E9 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ClassUpWidget;
+			packageProductDependencies = (
+			);
+			productName = ClassUpWidget;
+			productReference = D12B3C4D5E6F708192A3B4E4 /* ClassUpWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
+
+/* Begin PBXContainerItemProxy section */
+		A12B3C4D5E6F708192A3B4EA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A12B3C4D5E6F708192A3B4F0;
+			remoteInfo = ClassUpWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A12B3C4D5E6F708192A3B4EB /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A12B3C4D5E6F708192A3B4F0 /* ClassUpWidget */;
+			targetProxy = A12B3C4D5E6F708192A3B4EA /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXProject section */
 		504EC2FC1FED79650016851F /* Project object */ = {
@@ -117,6 +188,20 @@
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
 						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups = {
+								enabled = 1;
+							};
+						};
+					};
+					A12B3C4D5E6F708192A3B4F0 = {
+						CreatedOnToolsVersion = 16.0;
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups = {
+								enabled = 1;
+							};
+						};
 					};
 				};
 			};
@@ -137,6 +222,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				A12B3C4D5E6F708192A3B4F0 /* ClassUpWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -155,6 +241,19 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+/* Begin PBXCopyFilesBuildPhase section */
+		A12B3C4D5E6F708192A3B4E6 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A12B3C4D5E6F708192A3B4E3 /* ClassUpWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		504EC3001FED79650016851F /* Sources */ = {
@@ -166,6 +265,34 @@
 				9575E847302683C1004C1ED7 /* CapacitorView.swift in Sources */,
 				9575E849302683D7004C1ED7 /* SceneDelegate.swift in Sources */,
 				A12B3C4D5E6F708192A3B4C5 /* JwxtImportPlugin.swift in Sources */,
+				A12B3C4D5E6F708192A3B4D6 /* ChaoxingPlugin.swift in Sources */,
+				A12B3C4D5E6F708192A3B4D7 /* ShareTimetablePlugin.swift in Sources */,
+				A12B3C4D5E6F708192A3B4D8 /* QrScanPlugin.swift in Sources */,
+				A12B3C4D5E6F708192A3B4D9 /* ClipboardPlugin.swift in Sources */,
+				A12B3C4D5E6F708192A3B4DA /* OpenExternalPlugin.swift in Sources */,
+				A12B3C4D5E6F708192A3B4E1 /* ScheduleWidgetPlugin.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A12B3C4D5E6F708192A3B4E7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A12B3C4D5E6F708192A3B4E2 /* ClassUpScheduleWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A12B3C4D5E6F708192A3B4E8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A12B3C4D5E6F708192A3B4E9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -307,6 +434,7 @@
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.classup.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -328,7 +456,52 @@
 				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.classup.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A12B3C4D5E6F708192A3B4F1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.classup.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A12B3C4D5E6F708192A3B4F2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.classup.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -351,6 +524,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A12B3C4D5E6F708192A3B4F3 /* Build configuration list for PBXNativeTarget "ClassUpWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A12B3C4D5E6F708192A3B4F1 /* Debug */,
+				A12B3C4D5E6F708192A3B4F2 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

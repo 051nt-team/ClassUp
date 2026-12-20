@@ -136,10 +136,10 @@ const accountTitle = computed(() => {
 });
 
 const accountSub = computed(() => {
-  if (!supported.value) return '学习通同步仅支持 ClassUp 安卓端，浏览器/桌面预览不可用。';
+  if (!supported.value) return '学习通同步仅支持 ClassUp 安卓和 iOS 端，浏览器/桌面预览不可用。';
   if (loggedIn.value) {
     const saved = savedAtText.value ? `会话保存于 ${savedAtText.value}，` : '';
-    return `${saved}登录态仅保存在本机（Android Keystore 加密），不保存账号密码。`;
+    return `${saved}登录态仅保存在本机，不保存账号密码。`;
   }
   if (statusLoading.value) return '正在检查本机登录状态…';
   return '登录后仅读取作业信息；密码在官方登录页手动输入，不会经过 ClassUp。';
@@ -586,7 +586,7 @@ onBeforeUnmount(() => {
                   </button>
                 </template>
               </template>
-              <span v-else class="unsupported-tag">仅安卓端可用</span>
+              <span v-else class="unsupported-tag">当前平台不可用</span>
             </div>
 
             <div v-if="confirmingLogout" class="confirm-row">
@@ -692,7 +692,7 @@ onBeforeUnmount(() => {
             <div v-if="emptyMode" class="state-card">
               <template v-if="emptyMode === 'unsupported'">
                 <p class="state-title">当前环境不支持学习通同步</p>
-                <p class="state-text">请在 ClassUp 安卓端使用学习中心；浏览器/桌面预览仅用于开发调试。</p>
+                <p class="state-text">请在 ClassUp 安卓或 iOS 端使用学习中心；浏览器/桌面预览仅用于开发调试。</p>
               </template>
 
               <template v-else-if="emptyMode === 'checking'">

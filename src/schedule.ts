@@ -215,7 +215,7 @@ export interface WidgetCourse {
 export type WidgetCourseStatus = 'ongoing' | 'upcoming' | 'ended';
 
 /**
- * 1.3 新增：今天全部课程（含已结束）的原始时间，供 Android 原生小组件按当前时间重算。
+ * 1.3 新增：今天全部课程（含已结束）的原始时间，供原生小组件按当前时间重算。
  *
  * 为什么要把原始分钟数传给原生：小组件在 App 进程退出后仍需随时间自动更新
  * （课程开始/进行中/已结束、剩余节数、今日课程时长进度）。仅传生成时刻的摘要

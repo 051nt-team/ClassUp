@@ -1,9 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 /**
- * 原生剪贴板插件：Android WebView 的 navigator.clipboard / execCommand('copy')
- * 在部分系统（如 ColorOS）会被拒绝，复制提取码/分享内容会失败；原生 ClipboardManager
- * 写入稳定可用。只写入纯文本，不读取剪贴板内容。
+ * 原生剪贴板插件：WebView 的 navigator.clipboard / execCommand('copy')
+ * 在部分系统会被拒绝；原生剪贴板 API 可用于稳定写入。只写入纯文本，不读取剪贴板内容。
  */
 interface ClassUpClipboardPlugin {
   copy(options: { text: string }): Promise<{ copied?: boolean }>;
@@ -41,7 +40,7 @@ export async function copyText(text: string): Promise<void> {
       await navigator.clipboard.writeText(value);
       return;
     } catch {
-      // Android WebView 可能拒绝剪贴板权限，继续走 execCommand 兜底
+      // WebView 可能拒绝剪贴板权限，继续走 execCommand 兜底
     }
   }
   if (typeof document === 'undefined') {

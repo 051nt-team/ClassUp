@@ -167,6 +167,8 @@ interface JwxtImportPlugin {
 const JwxtImport = registerPlugin<JwxtImportPlugin>('JwxtImport');
 
 const isAndroidApp = isAndroidPlatform();
+const isIosApp = Capacitor.getPlatform() === 'ios';
+const isNativeShareAvailable = Capacitor.isPluginAvailable('ShareTimetable');
 const repoUrl = 'https://github.com/051nt-team/ClassUp';
 const repoLinkTarget = isAndroidApp ? undefined : '_blank';
 const contributors = [
@@ -2760,7 +2762,7 @@ async function copyShareText() {
 }
 
 async function writeClipboard(text: string, fallbackSelector?: string): Promise<void> {
-	if (isAndroidApp) {
+	if (Capacitor.isPluginAvailable('Clipboard')) {
 		try {
 			await copyTextNative(text);
 			return;
@@ -3617,13 +3619,14 @@ async function syncHudScheduleFromPayload(payload: WidgetPayload) {
 }
 
 async function syncScheduleWidget() {
-  if (!isAndroidApp) return;
+  if (!isAndroidApp && !isIosApp) return false;
   try {
     const { payload, progress } = buildTodayWidgetPayload();
     await pushScheduleWidget(payload, progress);
-    await syncHudScheduleFromPayload(payload);
+    if (isAndroidApp) await syncHudScheduleFromPayload(payload);
+    return true;
   } catch {
-    // 小组件同步失败不影响 App 主流程；下次刷新会重试
+    return false;
   }
 }
 
@@ -3645,13 +3648,21 @@ const widgetPinBusy = ref(false);
 
 async function addWidgetShortcut() {
   if (widgetPinBusy.value) return;
-  if (!isAndroidApp) {
+  if (!isAndroidApp && !isIosApp) {
     showToast('请在安卓 App 内添加桌面小组件');
     return;
   }
   widgetPinBusy.value = true;
   try {
-    await syncScheduleWidget();
+    const synced = await syncScheduleWidget();
+    if (isIosApp) {
+      showToast(
+        synced
+          ? '课表已同步；请长按主屏幕空白处 → 编辑 → 添加小组件 → ClassUp。'
+          : '小组件数据同步失败，请确认当前 IPA 已正确签名 App Groups 权限。',
+      );
+      return;
+    }
     const result = await requestPinScheduleWidget();
     if (!result.supported) {
       showToast('当前桌面不支持一键添加，请长按桌面 → 小组件 → 选择 ClassUp 今日课程');
@@ -4008,7 +4019,7 @@ onBeforeUnmount(() => {
             :disabled="widgetPinBusy"
             @click="addWidgetShortcut"
           >
-            {{ widgetPinBusy ? '正在打开添加确认…' : '＋ 添加桌面小组件' }}
+            {{ widgetPinBusy ? '正在同步小组件…' : isIosApp ? '＋ 添加 iOS 小组件' : '＋ 添加桌面小组件' }}
           </button>
           <button
             type="button"
@@ -4643,7 +4654,7 @@ onBeforeUnmount(() => {
                 <div class="buttons share-buttons share-qr-actions">
                   <span class="spacer" />
                   <button
-                    v-if="isAndroidApp"
+                    v-if="isNativeShareAvailable"
                     type="button"
                     class="btn small"
                     :disabled="shareQrBusy"
