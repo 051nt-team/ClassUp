@@ -467,17 +467,17 @@ public final class ChaoxingParser {
         long ms = 0;
         Matcher d = Pattern.compile("(\\d{1,4})\\s*天").matcher(frag);
         if (d.find()) {
-            int days = Math.min(3650, parseIntSafe(d.group(1), 0));
+            int days = Math.min(3650, parseIntSafe(d.group(1), 10));
             ms += days * 24L * 3600L * 1000L;
         }
         Matcher h = Pattern.compile("(\\d{1,4})\\s*(?:小时|时)").matcher(frag);
         if (h.find()) {
-            int hours = Math.min(24 * 365, parseIntSafe(h.group(1), 0));
+            int hours = Math.min(24 * 365, parseIntSafe(h.group(1), 10));
             ms += hours * 3600L * 1000L;
         }
         Matcher mi = Pattern.compile("(\\d{1,4})\\s*(?:分钟|分)").matcher(frag);
         if (mi.find()) {
-            int mins = Math.min(60 * 24 * 365, parseIntSafe(mi.group(1), 0));
+            int mins = Math.min(60 * 24 * 365, parseIntSafe(mi.group(1), 10));
             ms += mins * 60L * 1000L;
         }
         return ms;
