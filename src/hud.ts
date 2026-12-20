@@ -1,5 +1,6 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { registerPlugin } from '@capacitor/core';
 import type { IslandStyleId } from './workshop';
+import { isAndroidPlatform } from './platform';
 
 /**
  * 悬浮提醒 / ClassUp 顶部胶囊的 TS 封装。
@@ -309,7 +310,7 @@ export function shouldPromptHud(status: HudStatus): boolean {
  * 读取 HUD 状态。浏览器/非原生环境或原生调用失败时返回安全默认值，不会 reject。
  */
 export async function getHudStatus(): Promise<HudStatus> {
-  if (!Capacitor.isNativePlatform()) return createDefaultHudStatus();
+  if (!isAndroidPlatform()) return createDefaultHudStatus();
   try {
     const raw = await Hud.getStatus();
     return normalizeHudStatus({ ...raw, platform: 'android' }, 'android');
@@ -331,7 +332,7 @@ export async function requestOverlayPermission(): Promise<OverlayPermissionResul
     overlayAllowed: false,
     reason: 'unsupported',
   };
-  if (!Capacitor.isNativePlatform()) return unsupported;
+  if (!isAndroidPlatform()) return unsupported;
   try {
     const raw = await Hud.requestOverlayPermission();
     const result: OverlayPermissionResult = {
@@ -354,7 +355,7 @@ export async function requestOverlayPermission(): Promise<OverlayPermissionResul
  */
 export async function setIslandEnabled(enabled: boolean): Promise<HudStatus> {
   const value = !!enabled;
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultHudStatus(), islandEnabled: value };
   }
   try {
@@ -371,7 +372,7 @@ export async function setIslandEnabled(enabled: boolean): Promise<HudStatus> {
  */
 export async function setHudIslandMode(mode: 'system' | 'custom'): Promise<HudStatus> {
   const value: 'system' | 'custom' = mode === 'custom' ? 'custom' : 'system';
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultHudStatus(), islandMode: value };
   }
   try {
@@ -390,7 +391,7 @@ export async function openHudLiveUpdateSettings(): Promise<{
   opened: boolean;
   reason?: string;
 }> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { opened: false, reason: 'unsupported' };
   }
   try {
@@ -413,7 +414,7 @@ export async function openHudBatteryOptimizationSettings(): Promise<{
   opened: boolean;
   reason?: string;
 }> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { opened: false, reason: 'unsupported' };
   }
   try {
@@ -439,7 +440,7 @@ export async function openHudExactAlarmSettings(): Promise<HudExactAlarmSettings
     exactAlarmAllowed: false,
     reason: 'unsupported',
   };
-  if (!Capacitor.isNativePlatform()) return unsupported;
+  if (!isAndroidPlatform()) return unsupported;
   try {
     const raw = await Hud.openExactAlarmSettings();
     const result: HudExactAlarmSettingsResult = {
@@ -460,7 +461,7 @@ export async function openHudExactAlarmSettings(): Promise<HudExactAlarmSettings
  */
 export async function setReminderEnabled(enabled: boolean): Promise<HudStatus> {
   const value = !!enabled;
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultHudStatus(), reminderEnabled: value };
   }
   try {
@@ -477,7 +478,7 @@ export async function setReminderEnabled(enabled: boolean): Promise<HudStatus> {
  */
 export async function setHudNotificationVibrationEnabled(enabled: boolean): Promise<HudStatus> {
 	const value = !!enabled;
-	if (!Capacitor.isNativePlatform()) {
+	if (!isAndroidPlatform()) {
 		return {
 			...createDefaultHudStatus(),
 			notificationVibrationEnabled: value,
@@ -498,7 +499,7 @@ export async function setHudNotificationVibrationEnabled(enabled: boolean): Prom
 export async function setHudIslandStyle(style: IslandStyleId): Promise<HudStatus> {
 	const value: IslandStyleId =
 		style === 'light' || style === 'accent' ? style : 'classic';
-	if (!Capacitor.isNativePlatform()) {
+	if (!isAndroidPlatform()) {
 		return { ...createDefaultHudStatus(), islandStyle: value };
 	}
 	try {
@@ -512,7 +513,7 @@ export async function setHudIslandStyle(style: IslandStyleId): Promise<HudStatus
 /** 把 App 当前主题色同步给原生，供「主题色顶部胶囊」使用；浏览器/失败时静默忽略。 */
 export async function setHudAccent(color: string): Promise<HudStatus> {
 	const value = /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#4F8CFF';
-	if (!Capacitor.isNativePlatform()) {
+	if (!isAndroidPlatform()) {
 		return { ...createDefaultHudStatus(), accent: value };
 	}
 	try {
@@ -528,7 +529,7 @@ export async function setHudAccent(color: string): Promise<HudStatus> {
  * 建议在用户点了弹层里的任意按钮（启用或暂不启用）之后调用。
  */
 export async function markHudPrompted(): Promise<HudStatus> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultHudStatus(), prompted: true };
   }
   try {
@@ -549,7 +550,7 @@ export async function markHudPrompted(): Promise<HudStatus> {
  * 浏览器环境直接返回默认状态（不产生任何原生调用）。
  */
 export async function syncHudSchedule(payload: HudSchedulePayload): Promise<HudStatus> {
-  if (!Capacitor.isNativePlatform()) return createDefaultHudStatus();
+  if (!isAndroidPlatform()) return createDefaultHudStatus();
   const courses = Array.isArray(payload?.courses) ? payload.courses : [];
   try {
     const raw = await Hud.syncSchedule({
@@ -590,7 +591,7 @@ export async function testHudCapsule(
     liveUpdateSupported: false,
     notificationsEnabled: false,
   };
-  if (!Capacitor.isNativePlatform()) return unsupported;
+  if (!isAndroidPlatform()) return unsupported;
   try {
     const raw = await Hud.testCapsule({ mode: requestedMode });
     const rawMode = raw?.mode;
@@ -675,7 +676,7 @@ function normalizeCapsuleDiagnostics(raw: Partial<CapsuleDiagnostics> | null | u
  * 浏览器/非原生环境、旧版原生未实现或调用失败时返回安全默认值，**不会 throw**。
  */
 export async function getCapsuleDiagnostics(): Promise<CapsuleDiagnostics> {
-  if (!Capacitor.isNativePlatform()) return createDefaultCapsuleDiagnostics();
+  if (!isAndroidPlatform()) return createDefaultCapsuleDiagnostics();
   try {
     const raw = await Hud.getCapsuleDiagnostics();
     return normalizeCapsuleDiagnostics(raw);

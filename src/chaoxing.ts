@@ -1,4 +1,5 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { registerPlugin } from '@capacitor/core';
+import { isAndroidPlatform } from './platform';
 
 /**
  * 学习通（超星）原生插件封装与类型。
@@ -81,7 +82,7 @@ export const Chaoxing = registerPlugin<ChaoxingPlugin>('Chaoxing');
 /** 当前环境是否支持学习通同步（安卓原生端）。 */
 export function isChaoxingSupported(): boolean {
   try {
-    return Capacitor.isNativePlatform();
+    return isAndroidPlatform();
   } catch {
     return false;
   }
@@ -113,7 +114,7 @@ export function getChaoxingErrorInfo(err: unknown): ChaoxingErrorInfo {
   return { code, message: errorMessage(err) };
 }
 
-const UNSUPPORTED_MESSAGE = '学习通同步仅支持 ClassUp 安卓端，当前环境（浏览器预览）不可用。';
+const UNSUPPORTED_MESSAGE = '学习通同步目前仅支持 ClassUp 安卓端。';
 
 function unsupportedError(): Error & { code?: string } {
   const err = new Error(UNSUPPORTED_MESSAGE) as Error & { code?: string };

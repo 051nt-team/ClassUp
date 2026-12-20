@@ -1,6 +1,6 @@
 # ClassUp
 
-轻量 Android 课程表：西安邮电大学（西邮）教务导入、单双周/拖动、今日进度、分享码/二维码、4×2 小组件、学习通只读作业同步、实时胶囊（HUD，Android 16+ Live Updates/厂商胶囊）与悬浮提醒、使用指导、诊断反馈、创意工坊（整体配色/内置桌面图标/胶囊样式）、壁纸/主题/开屏页、动效设置（默认收起）与 GitHub Release 更新通知。
+轻量课程表应用：西安邮电大学（西邮）教务导入、单双周/拖动、今日进度、分享码/二维码、4×2 小组件、学习通只读作业同步、实时胶囊（HUD，Android 16+ Live Updates/厂商胶囊）与悬浮提醒、使用指导、诊断反馈、创意工坊（整体配色/内置桌面图标/胶囊样式）、壁纸/主题/开屏页、动效设置（默认收起）与 GitHub Release 更新通知。iOS 目前提供复用核心界面的初始版本。
 
 > 与西安邮电大学官方无关；教务导入仅用于个人学习；**不提供任何刷课渠道**。
 
@@ -66,7 +66,9 @@ npm run sync                  # 构建并同步到 android/
 npm run android               # sync 后打开 Android Studio
 ```
 
-浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入、原生分享/扫码、小组件刷新、学习通登录需 Android App。
+浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入、二维码扫码/图片分享、小组件刷新、学习通登录需 Android App。
+
+**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript。需要 macOS 和 Xcode；首次在 Mac 上运行 `npm install`，之后运行 `npm run ios` 同步资源并打开 Xcode。也可在 Xcode 中打开 `ios/App/App.xcodeproj`，选择签名团队后运行到模拟器或设备。Android 专属原生功能暂不支持 iOS，包括教务导入、学习通、二维码扫码、桌面小组件、悬浮/实时胶囊、桌面图标切换和后台更新通知；对应控件在 iOS 暂不显示或会提示不可用。
 
 **一键构建**：[build.ps1](build.ps1) / [build.bat](build.bat)：`.\build.ps1`（Debug）、`-Install`（构建+安装）、`-Release`（未签名 Release）、`-WebOnly`（仅 dist/）；或双击 build.bat / VS Code `Ctrl+Shift+B`。脚本查 Node（`^20.19.0` 或 `>=22.12.0`，Capacitor 9 建议 ≥24）、JDK（优先 21，找不到接受 21–24；候选 `JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JDK 等）与 Android SDK；依赖缺失/过期 `npm install`，再构建前端、同步 Capacitor、调 Gradle。APK 复制到根：Debug `ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`；Release `ClassUp-v<version>-unsigned.apk`（仍需签名）。`-Install`：只有一台设备时直接安装；多设备时若只有一台模拟器自动选择，否则用 `-Device emulator-5554` 指定；`-Clean`、`-SkipDeps`。`debug.bat`/`release.bat` 先 `npm run sync` 再 Gradle（产物在 `android/app/build/outputs/apk/`，不复制到根）；`sync-android.bat`=`npm install`+`npm run sync`（只同步）。
 

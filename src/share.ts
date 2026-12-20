@@ -15,7 +15,7 @@ export async function shareTimetableText(text: string, title = '分享课表'): 
   if (!text.trim()) {
     throw new Error('当前没有可分享的课程');
   }
-  if (Capacitor.isNativePlatform()) {
+  if (Capacitor.isPluginAvailable('ShareTimetable')) {
     await ShareTimetableNative.shareText({ text, title });
     return;
   }

@@ -28,7 +28,7 @@ export async function openExternal(url: string): Promise<void> {
   if (!isSafeExternalUrl(url)) {
     throw new Error('不支持的链接地址');
   }
-  if (Capacitor.isNativePlatform()) {
+  if (Capacitor.isPluginAvailable('OpenExternal')) {
     await OpenExternal.openUrl({ url });
     return;
   }

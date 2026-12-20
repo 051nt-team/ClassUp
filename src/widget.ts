@@ -1,4 +1,5 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { registerPlugin } from '@capacitor/core';
+import { isAndroidPlatform } from './platform';
 
 /** 原生实际生效的刷新精度：exact = 精确闹钟，inexact = 低功耗非精确闹钟 */
 export type WidgetPrecisionMode = 'exact' | 'inexact';
@@ -162,7 +163,7 @@ export async function pushScheduleWidget(
   payload: unknown,
   progress: number,
 ): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
+  if (!isAndroidPlatform()) return;
   await ScheduleWidget.updateSchedule({
     payload: JSON.stringify(payload),
     progress: Math.max(0, Math.min(100, Math.round(progress))),
@@ -174,7 +175,7 @@ export async function pushScheduleWidget(
  * 调用前应确保已通过 pushScheduleWidget 写入最新数据。
  */
 export async function requestPinScheduleWidget(): Promise<PinWidgetResult> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { supported: false, requested: false };
   }
   try {
@@ -193,7 +194,7 @@ export async function requestPinScheduleWidget(): Promise<PinWidgetResult> {
  * 浏览器/非安卓环境或原生调用失败时返回安全的默认值，不会 reject。
  */
 export async function getWidgetRefreshStatus(): Promise<WidgetRefreshStatus> {
-  if (!Capacitor.isNativePlatform()) return createDefaultWidgetRefreshStatus();
+  if (!isAndroidPlatform()) return createDefaultWidgetRefreshStatus();
   try {
     const raw = await ScheduleWidget.getWidgetRefreshStatus();
     return normalizeWidgetRefreshStatus({ ...raw, platform: 'android' });
@@ -217,7 +218,7 @@ export async function setWidgetPrecision(
   highPrecision: boolean,
 ): Promise<WidgetRefreshStatus> {
   const enabled = !!highPrecision;
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultWidgetRefreshStatus(), highPrecision: enabled };
   }
   try {
@@ -241,7 +242,7 @@ export async function openExactAlarmSettings(): Promise<OpenExactAlarmSettingsRe
     needsExactAlarmPermission: false,
     reason: 'unsupported',
   };
-  if (!Capacitor.isNativePlatform()) return unsupported;
+  if (!isAndroidPlatform()) return unsupported;
   try {
     const raw = await ScheduleWidget.openExactAlarmSettings();
     const exactAlarmAllowed = !!raw?.exactAlarmAllowed;
