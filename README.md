@@ -53,6 +53,8 @@ src/  App.vue、changelog.ts、Guide.vue / guide.ts、HudPrompt.vue / hud.ts、P
       external.ts、update-notify.ts、schedule.ts、share-code.ts、share-qr.ts、learning.ts / LearningSheet.vue、chaoxing.ts、
       update-core.ts、storage.ts、splash.ts、sample.ts
 android/app/src/main/java/com/classup/app/  *Plugin.java、ScheduleWidget* / Widget*、Chaoxing*、Overlay*、NotificationVibration、UpdateNotify*
+ios/  App.xcodeproj、Swift 插件、ClassUpWidget Extension、CapApp-SPM；build-ios.ps1 / ios-build.psd1 为 Windows 端 iOS 构建入口与配置
+tests/  iOS 构建脚本、Git/gh Mock、workflow 静态校验与共享 Scheme 检查
 assets/ icon-primary.png / icon-workshop.png（创意工坊图标源）；scripts/ gen-icons.mjs（生成 launcher 图标/启动图）
 docs/ 发布指南（RELEASE-*.md，当前 1.5.0）、Java 审计说明、自定义胶囊方案（CUSTOM-CAPSULE-REDESIGN.md，仅方案未实现）。
 ```
@@ -68,7 +70,7 @@ npm run android               # sync 后打开 Android Studio
 
 浏览器支持课表/拖动（鼠标长按）/贴纸/二维码生成解析；教务导入、学习通同步、二维码图片分享和扫码需 Android/iOS App；小组件刷新需 Android/iOS App。
 
-**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript；教务导入、学习通只读作业同步、系统分享（文本/二维码图片）、二维码扫码、原生剪贴板、外部链接打开和 WidgetKit 今日课程小组件已接入，尚待 Xcode/真实账号/设备端到端验收。学习通登录由用户在内置 WKWebView 手动完成，应用不读取或保存密码；仅抓取课程和作业，不同步考试、不提交作业。小组件通过 App Groups 在 App 与 Widget 扩展间共享数据，WidgetKit 刷新由系统调度，不能保证 Android 式精确刷新。仓库的 `Build iOS IPA` GitHub Actions 可手动构建并上传未签名 IPA；之后由侧载工具签名。使用 SideStore 免费签名时，App Groups 与 Widget 扩展能否签名、安装和运行取决于其 provisioning/entitlement 支持；若权限被剥离，小组件无法读取课表。悬浮/实时胶囊、桌面图标切换和后台更新通知仍待 iOS 对应实现；其中 iOS 后台与浮层行为受系统限制，无法完全照搬 Android。
+**iOS（初始 Capacitor 版本，iOS 16+）**：核心课表界面与数据逻辑复用 Vue/TypeScript；教务导入、学习通只读作业同步、系统分享（文本/二维码图片）、二维码扫码、原生剪贴板、外部链接打开和 WidgetKit 今日课程小组件已接入，尚待 Xcode/真实账号/设备端到端验收。学习通登录由用户在内置 WKWebView 手动完成，应用不读取或保存密码；仅抓取课程和作业，不同步考试、不提交作业。小组件通过 App Groups 在 App 与 Widget 扩展间共享数据，WidgetKit 刷新由系统调度，不能保证 Android 式精确刷新。Windows 端可使用 [build-ios.ps1](build-ios.ps1) 触发 GitHub Actions 的 macOS 构建，完整流程见本文 [iOS 构建](#ios-构建)。生成的 IPA **未签名**，之后仍需个人签名/侧载；使用 SideStore 免费签名时，App Groups 与 Widget 扩展能否签名、安装和运行取决于其 provisioning/entitlement 支持；若权限被剥离，小组件无法读取课表。悬浮/实时胶囊、桌面图标切换和后台更新通知仍待 iOS 对应实现；其中 iOS 后台与浮层行为受系统限制，无法完全照搬 Android。
 
 **一键构建**：[build.ps1](build.ps1) / [build.bat](build.bat)：`.\build.ps1`（Debug）、`-Install`（构建+安装）、`-Release`（未签名 Release）、`-WebOnly`（仅 dist/）；或双击 build.bat / VS Code `Ctrl+Shift+B`。脚本查 Node（`^20.19.0` 或 `>=22.12.0`，Capacitor 9 建议 ≥24）、JDK（优先 21，找不到接受 21–24；候选 `JAVA_HOME`、`%USERPROFILE%\.jdks\*`、Android Studio 自带 JDK 等）与 Android SDK；依赖缺失/过期 `npm install`，再构建前端、同步 Capacitor、调 Gradle。APK 复制到根：Debug `ClassUp-v<version>-debug.apk`、`ClassUp-debug.apk`；Release `ClassUp-v<version>-unsigned.apk`（仍需签名）。`-Install`：只有一台设备时直接安装；多设备时若只有一台模拟器自动选择，否则用 `-Device emulator-5554` 指定；`-Clean`、`-SkipDeps`。`debug.bat`/`release.bat` 先 `npm run sync` 再 Gradle（产物在 `android/app/build/outputs/apk/`，不复制到根）；`sync-android.bat`=`npm install`+`npm run sync`（只同步）。
 
@@ -79,6 +81,188 @@ npm run android               # sync 后打开 Android Studio
 > **JDK 21/Gradle 清理（优先 21，兼容 21–24）**：已移除强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；1.4.2 起 `android/gradle.properties` 不再固定 `org.gradle.java.home`，`android/settings.gradle` 去掉 foojay toolchain 插件；AGP 9.5.3 保留已验证。JDK 21 来源：`.\build.ps1` 自动设 `JAVA_HOME`、直接 `gradlew.bat` 用 `JAVA_HOME` 或用户级 `%USERPROFILE%\.gradle\gradle.properties` 的 `org.gradle.java.home`（勿提交）、Android Studio 用 IDE Gradle JDK；jlink/AS 排障见 RELEASE-1.4.2。
 
 当前 **1.5.0（versionCode 10）**；1.5.0 初版（9）、1.4.2（8）、1.4.1（7；**仓库当前没有该 tag，发布前确认 GitHub Release**）、1.4.0（6）。版本在 `package.json`、`package-lock.json`（顶层与 `packages[""]`）、`android/app/build.gradle`；发布递增版本/Tag（`v1.5.0`），签名 APK 作为 Release 资产。详见 [RELEASE-1.5.0](docs/RELEASE-1.5.0.md)。
+
+## iOS 构建
+
+Windows 端不安装 Xcode，也不使用本地 Clang / iOS SDK。`build-ios.ps1` 只做本地检查、触发 GitHub Actions、等待并下载；iOS 的实际编译、Widget 嵌入和 IPA 打包由 GitHub Actions 的 macOS Runner 完成。
+
+> 本链路生成的是**未签名** IPA。仓库不包含 Apple 证书、私钥、Provisioning Profile 或签名步骤。自动签名、App Store / TestFlight 上传、SideStore 真实安装均不在本阶段范围内；自动构建、Widget 嵌入和 SideStore 可安装性仍应在真实 GitHub Actions / 设备上验收。
+
+### 1. 为什么在 GitHub macOS Runner 上编译
+
+- Windows 没有 Xcode、iOS SDK 和 `xcodebuild`，无法真正生成可用的 iOS App 包。
+- 项目使用 Capacitor 9.2.0；Capacitor 9 要求 **Node.js ≥ 24**、**Xcode ≥ 27**。workflow 固定使用 `xcode-27` GitHub-hosted Runner、`/Applications/Xcode_27.1.app` 和 Node.js `24.24.0`，避免 `macos-latest` 自动漂移。
+- `xcode-27` 是 GitHub 当前的公开预览 Runner 标签；如果后续 Runner 调整，需要改为提供 Xcode 27 的 Runner 并同步更新 `DEVELOPER_DIR`。这属于构建环境限制，不是本地 Windows 环境能绕过的。
+- 公开仓库可使用 GitHub-hosted Runner 的免费额度；私有仓库、fork 或额外 Runner 的计费以 GitHub 账户页面为准。
+
+### 2. Windows 端准备
+
+需要 PowerShell 7、Git for Windows 和 GitHub CLI（`gh`）。Windows PowerShell 5.1 不够：`build-ios.ps1` 使用 `#requires -Version 7.0`，请通过 `pwsh` 运行。
+
+```powershell
+winget install --id Microsoft.PowerShell -e --source winget
+winget install --id Git.Git -e --source winget
+winget install --id GitHub.cli -e --source winget
+
+# 安装后重新打开终端
+pwsh --version
+git --version
+gh --version
+gh auth status
+```
+
+如果 `gh auth status` 显示未登录：
+
+```powershell
+gh auth login
+```
+
+`gh auth login` 按提示选择 GitHub.com、HTTPS 和浏览器/设备登录即可。不要把 Token 写入脚本、README 或仓库文件。若认证遇到 `TLS handshake timeout`，通常是网络/VPN/代理问题，可检查代理后重试，例如：
+
+```powershell
+$env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+$env:HTTP_PROXY = 'http://127.0.0.1:7890'
+gh auth status
+```
+
+代理地址和端口请替换为本机实际值；不要为绕过网络问题关闭 TLS 校验。
+
+### 3. 准备仓库（必须使用 git clone）
+
+```powershell
+git clone https://github.com/HanafudaStore/ClassUp_iOS.git
+Set-Location ClassUp_iOS
+git switch ios-initial-port
+git status
+```
+
+不要使用 GitHub 的 **Download ZIP**：脚本需要 `.git` 来检查分支、未提交修改和未推送提交。
+
+启动构建前必须确保：
+
+1. 所有修改已提交。
+2. 当前分支已推送到 `origin`，且本地 HEAD 与远程分支一致。
+3. 工作区没有未提交修改。
+4. 当前分支在远程存在。
+
+脚本只执行只读的 Git 查询和 `git fetch`，**不会**执行 `git reset --hard`、`git clean`、自动提交、自动合并或自动推送。如果未提交、未推送、落后或分叉，它会停止并给出处理命令。未提交检查按 Git 内容差异（unstaged/staged diff）和未跟踪文件计算，不把仅换行符导致的 `git status` stat 差异当作修改；如果 Windows 上 `git status` 仍显示大量换行符差异，提交时不要误加这些文件。
+
+**默认分支要求**：GitHub 只从仓库默认分支注册 `workflow_dispatch` 工作流。当前远程默认分支是 `main`；如果 `main` 上还没有 `.github/workflows/build-ios-ipa.yml`，仅把 `ios-initial-port` push 到远端仍然无法手动触发。需要先把 workflow（通常连同本分支）合并到 `main`。之后：
+
+- 在 Actions 页面手动运行，或
+- 由脚本执行 `gh workflow run ... --ref <默认分支> -f branch=<实际构建分支>`。
+
+脚本会检查默认分支上的 workflow 和 `workflow_dispatch` 触发器；缺失时会在环境检查阶段停止并说明原因，不会擅自提交或合并。
+
+### 4. 首次检查与一键构建
+
+```powershell
+.\build-ios.ps1 -Setup
+```
+
+`-Setup` 检查 PowerShell、Git、GitHub CLI、登录状态、Git 仓库、默认分支 workflow，并提示未提交修改。它不会编译、提交或推送。
+
+默认执行 Release 构建并下载 IPA：
+
+```powershell
+.\build-ios.ps1
+# 等价于
+.\build-ios.ps1 -Release
+```
+
+成功时终端会按 `[1/5]` 到 `[5/5]` 显示阶段，并输出：
+
+```text
+Build succeeded!
+
+Output:
+dist/ios/ClassUp-ios-unsigned.ipa
+```
+
+### 5. 参数
+
+| 命令 | 行为 |
+|---|---|
+| `.\build-ios.ps1 -Setup` | 检查本机工具、Git、gh 登录和默认分支 workflow |
+| `.\build-ios.ps1` / `.\build-ios.ps1 -Release` | Release 构建、等待、下载并校验 IPA（默认动作） |
+| `.\build-ios.ps1 -Debug` | 触发 Debug 配置构建 |
+| `.\build-ios.ps1 -Status` | 查看最近一次运行及失败步骤，不触发构建 |
+| `.\build-ios.ps1 -Download` | 下载最近一次成功运行的 Artifact，不触发构建 |
+| `.\build-ios.ps1 -Clean` | 删除本地 iOS 输出目录（默认 `dist/ios/`） |
+| `.\build-ios.ps1 -Release -Branch <branch>` | 指定要构建的远程分支；默认是当前分支 |
+
+参数约定：
+
+- `-Setup`、`-Status`、`-Download`、`-Clean` 是互斥动作，不能同时使用。
+- `-Debug` / `-Release` 只用于构建，不能与上述动作参数混用；默认是 Release。
+- `-Branch` 只用于构建，不能与动作参数混用。若它不同于当前分支，当前工作区仍需干净，脚本会直接构建指定远程分支，不会切换本地分支。
+- `-Clean` 只删除配置的 iOS 输出目录，不删除 `dist/` 里的 Web 构建，也不会动 Android 产物。
+- `-Status` 只展示最近一次运行；查看完整失败日志可使用输出中给出的 `gh run view <id> --log-failed`。
+- `-Download` 选择最近一次 conclusion 为 success 的运行；Artifact 过期或不存在时会给出重新构建的建议。
+- 可用 `-TimeoutMinutes` 覆盖等待上限；默认 90 分钟。超时只停止本地等待，不取消远程任务。
+- 可用 `-WorkflowFile`、`-Scheme`、`-ArtifactName`、`-IpaFileName`、`-ConfigPath` 覆盖配置；项目专属值集中在 [ios-build.psd1](ios-build.psd1)。
+
+### 6. GitHub Actions 做了什么
+
+`build-ios-ipa.yml` 支持 `workflow_dispatch`，输入包括 `branch`、`configuration`（Debug/Release）、`scheme`、`artifact_name`、`ipa_name`。流程为：
+
+1. 按 `branch` 输入 checkout 指定分支；`actions/checkout` 等 Action 固定到完整 commit SHA。
+2. 安装 Node.js 24.24.0，执行 `npm ci`。
+3. 执行项目已有的 `npm run build`。
+4. 执行 `npx cap sync ios`，生成 `public/`、`capacitor.config.json` 和 `config.xml`。
+5. 检查 Capacitor SPM 配置；本项目没有 `Podfile`，因此不执行 CocoaPods 安装。Git for Windows 可能把受版本控制的 symlink 落成普通文本，Runner 上会重新创建 `CapApp-SPM/symlinks/capacitor-ios` 后再构建。
+6. 检查 `App.xcodeproj`、共享 `App` Scheme、Debug/Release 配置和 `ClassUpWidget` Target。
+7. 以 `CODE_SIGNING_ALLOWED=NO`（同时关闭 `CODE_SIGNING_REQUIRED` 与签名身份）单独编译 Widget Extension，再用 `App` Scheme 编译带嵌入 Widget 的 App。
+8. 检查两个 `.app`/`.appex` 的 `Info.plist`、Bundle ID（`com.classup.app` / `com.classup.app.widget`）、版本号一致性、WidgetKit 扩展点、`Payload/.../PlugIns/ClassUpWidget.appex/` 以及 App Groups Entitlements。
+9. 用 `ditto` 打包为 `ClassUp-ios-unsigned.ipa`，解压后再次检查 `Payload/App.app/PlugIns/ClassUpWidget.appex/`，计算 SHA-256。
+10. 上传 IPA Artifact `classup-ios-unsigned-ipa` 和构建日志 Artifact `classup-ios-unsigned-ipa-logs`，并写入运行摘要。
+
+当前 workflow **没有** push 触发，避免无关提交消耗 macOS 构建时间。它也没有自动签名或签名证书依赖。所有构建步骤都有独立名称，失败时可从 Actions 步骤和日志 Artifact 判断是 npm、Capacitor、Xcode/Widget 编译、IPA 打包还是校验阶段。
+
+> App Groups 在仓库的 Entitlements 源文件中保留并由 workflow 检查。需要强调：**未签名 IPA 不会获得已签名的 entitlement**。最终能否使用 App Group、Widget 能否读取课表，取决于后续签名/侧载工具提供的 Provisioning Profile 是否包含同一 Team 下 App 与 Widget 的 App Groups 能力。
+
+### 7. 未签名 IPA 与可安装 IPA
+
+- `dist/ios/ClassUp-ios-unsigned.ipa` 是未签名的构建产物，**不能直接安装**到 iOS 设备。
+- iOS 安装要求有效代码签名。未签名包只是后续签名流程的输入。
+- 不要伪造签名，也不要为了绕过检查而删除或伪造 App Groups / Entitlements。
+- 如果 Widget Extension 没有正确签名、或签名后的 provisioning 不支持 App Groups，主 App 可能安装成功但小组件无法读取共享课表数据。
+
+### 8. SideStore / 个人签名后续步骤
+
+本仓库未验证 SideStore 安装流程，也未内置签名。一般流程是：在 Windows 或 Mac 上准备 SideStore/AltStore（或其他签名工具）和 Apple 账号/证书，导入未签名 IPA，使用工具签名并安装；首次安装后按工具提示信任开发者描述文件，并在签名失效前刷新。免费 Apple ID 个人签名的有效期、续签方式和数量限制以 Apple 与 SideStore 当前规则为准。
+
+关键限制：
+
+- 主 App 与 `ClassUpWidget.appex` 必须由同一兼容的签名身份/Provisioning Profile 签名；Widget 的 App Group 能力也必须被该 Profile 支持。
+- 免费个人团队通常不支持 App Groups 等 capability；若 SideStore/签名工具剥离或无法配置 App Groups，Widget 将无法读取主 App 写入的共享课表。这不是 IPA 构建脚本能在 Windows 端修复的问题。
+- 需要完整 App Groups/Widget 能力时，通常需要能提供对应 Entitlements 的付费开发者账号或合适的 provisioning；具体以 Apple Developer 与签名工具文档为准。
+- 本仓库当前没有对这些签名、安装、续签步骤做端到端验证；不要把“能够下载 IPA”等同于“已经可以直接安装”。
+
+### 9. 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| `build-ios.ps1` 在 PowerShell 5.1 下拒绝运行 | 使用 `pwsh` 而不是 `powershell`；重新打开安装后的 PowerShell 7 终端 |
+| `找不到 GitHub CLI` / `尚未登录` | 安装 `GitHub.cli`，执行 `gh auth login`，再执行 `gh auth status` |
+| `TLS handshake timeout` | 检查网络、VPN 和代理；设置 `HTTPS_PROXY`/`HTTP_PROXY` 后重试；用 `gh api rate_limit` 验证连通性 |
+| 默认分支找不到 workflow | 把包含 `workflow_dispatch` 的 `.github/workflows/build-ios-ipa.yml` 合并到仓库默认分支 `main`；脚本不会自动提交或合并 |
+| 当前目录不是 Git 仓库 | 用 `git clone` 获取仓库，不要在解压的源码目录中运行 |
+| 工作区有未提交修改 / 分支有未推送提交 | 自行 `git status`、提交并 `git push`，或自行 stash；脚本不会代为处理 |
+| 本地落后或与远程分叉 | 自行同步/处理分叉后重试；脚本不会自动 pull、merge 或 reset |
+| Actions 构建失败 | 运行 `.\build-ios.ps1 -Status`，或按提示执行 `gh run view <run-id> --log-failed` |
+| Artifact 不存在或已过期 | 重新运行 `.\build-ios.ps1 -Release`；旧 Artifact 受 GitHub Actions 保留期限限制 |
+| 下载后提示 IPA 结构错误 | 不要只生成缺少 Widget 的主 App IPA；查看 workflow 的 Widget/IPA 校验步骤和构建日志 |
+| 等待超时 | 脚本只停止本地等待，远程任务可能仍在运行；用 `-Status` 或给出的 Actions URL 查看 |
+
+### 10. 本地测试
+
+```powershell
+python -m pip install -r tests/requirements.txt
+pwsh -NoProfile -File .\tests\Test-BuildIos.ps1
+```
+
+测试使用真实临时 Git 仓库、合成的 IPA ZIP 和 `tests/fake-gh.ps1`（不访问 GitHub），覆盖 PowerShell 语法/参数、YAML（PyYAML）、共享 Scheme/Widget/App Groups、Git 干净/未提交/未推送/落后/分叉/缺少远程分支、gh 登录/workflow/dispatch/status/download，以及模拟的完整构建流程。**这些测试不是 macOS 编译测试**；真正的 Xcode 编译、Widget 嵌入和 IPA 产物仍需 GitHub Actions 验证。
 
 ## 数据与隐私
 
@@ -96,7 +280,7 @@ npm run android               # sync 后打开 Android Studio
 - 小组件受 Doze/省电延迟；跨日未开 App 显示「打开 App 更新今日课程」；高精度刷新需「闹钟和提醒」；分享结果由 Android/目标 App 决定，失败用「复制内容」；复制内容/提取码在 Android 走原生 Clipboard 插件（WebView 自身 clipboard 可能被 ColorOS 拒绝）；更新依赖 GitHub，蓝奏云仅备用下载、不参与版本检测。
 - 系统胶囊依赖 Android 16+ 与允许「实时更新」，形态（流体云/超级岛/原子岛等）由系统/厂商决定；**OnePlus 流体云、小米超级岛、vivo 原子岛、荣耀灵动胶囊等若需厂商专用 SDK/白名单，本 App 均未接入**；不支持时退化为普通常驻通知或自定义悬浮。**真机（OnePlus PLR110，Android 17）**：14:xx 在已授精确闹钟+悬浮窗、耗电行为控制未放行后台时验证关闭 HUD 后冷后台 `path=card`、延迟约 21s（旧证据，环境已变化）；15:11 设备重装后用户曾导入 **16 门真实课表/2 条提醒**（历史证据）；18:55 App 数据再次被重置（非本轮脚本），19:48 真机测试时为空课表/0 提醒，未覆盖用户数据；当时 `promotedAllowed=true`、悬浮窗未授（ColorOS adb 无 `MANAGE_APP_OPS_MODES` 不能改 appops）。1.5.0 真机由用户于 20:59 自行安装较早调试包（`index-DUP-MgXk.js`）并在用，只读检查到整体风格 mono、主题色 #8e7cf3、自定义悬浮开启、胶囊 accent、通知震动开、默认图标；最终 1.5.0 调试包于 21:16:59 在用户使用 QQ 时以同签名覆盖安装（未启动/未打断），偏好保留，launcher 解析默认图标。1.5.0 测试期间真机离线（22:00 左右 adb 无设备），1.5.0 未安装到真机，完整真机自动化未跑。1.4.2 real-qa 真机实测：真实课表滚动/双周贴纸/点击编辑 PASS、高精度首次询问全链路 PASS；实时更新询问与后台卡片本轮 SKIP（分别因 `promotedAllowed=true` 与悬浮窗未授；由模拟器覆盖）。测试以只读/最小交互为主，未覆盖全量；1.4.2 真机历史以 `.research/real-qa` 最新日志/`FINAL.md` 为准。**系统胶囊真机呈现仍待验**；自定义悬浮/卡片需悬浮窗权限与常驻通知，部分 OEM 可能不显示或延迟；锁屏/Doze 表现待验。
 - **课程滚动**：仅溢出时停在开头→慢速移动→再次显示开头→暂停（`cycle` 双副本，周课表 14px/s、每日/今日 16px/s；旧 30–32px/s 无缝 loop 已替换）；短文本静态、reduced-motion 静态；17:32 包布局验证 320/363px 与玻璃主题通过（`course-scroll` 58/58）；1.4.2 19:53 包 `v146-scroll-pause-start` **14/14**（9 字课名：位移 115px、总时长 10.95s、中位 14px/s、开头停 2.92s、回到起点后再停 2.77s）；真机 `v148` 26/26（19:32 包：真实/示例课表开头停在 2.03s 再移动，位移 -50.75px，5.15s 回起点再停）；真机 16:31 真实 16 门课滚动 PASS；贴纸与课名 320px 余量 0–0.3px；`ScrollingText` 仅前端实现。
-- 暂未实现：稍后提醒（snooze）、自定义铃声、重复提醒例外（跳过某次/节假日）、CI；**通知震动已提供全局开关**（更新摘要/课程胶囊/悬浮提醒；关闭后全部不震动）；**创意工坊已提供 6 套整体风格、2 个内置桌面图标、3 套 Apple 胶囊样式**（系统胶囊与厂商样式不可自定义；桌面图标**不允许上传**；仍不支持用户自定义图片/小纸片人，方案 §4.13 仅可行性）；`OverlayService` 未拆分通知/胶囊/卡片模块（技术债）；高精度刷新开启后设置中无关闭开关（如需回退低功耗可在系统设置撤销「闹钟和提醒」）；摘要通知受后台闹钟/GitHub/Doze 影响可能延迟，同版本只提醒一次，关通知权限后仅 App 内弹窗；GitHub 未认证 60 次/小时，已限频并 403/429 退避/Atom 兜底，仍限流时提示稍后再试，不影响 APK/蓝奏云；学习通考试解析未真实账号验证。
+- 暂未实现：稍后提醒（snooze）、自定义铃声、重复提醒例外（跳过某次/节假日）、iOS 自动签名与 App Store/TestFlight 发布、iOS 真机安装验收；**通知震动已提供全局开关**（更新摘要/课程胶囊/悬浮提醒；关闭后全部不震动）；**创意工坊已提供 6 套整体风格、2 个内置桌面图标、3 套 Apple 胶囊样式**（系统胶囊与厂商样式不可自定义；桌面图标**不允许上传**；仍不支持用户自定义图片/小纸片人，方案 §4.13 仅可行性）；`OverlayService` 未拆分通知/胶囊/卡片模块（技术债）；高精度刷新开启后设置中无关闭开关（如需回退低功耗可在系统设置撤销「闹钟和提醒」）；摘要通知受后台闹钟/GitHub/Doze 影响可能延迟，同版本只提醒一次，关通知权限后仅 App 内弹窗；GitHub 未认证 60 次/小时，已限频并 403/429 退避/Atom 兜底，仍限流时提示稍后再试，不影响 APK/蓝奏云；学习通考试解析未真实账号验证。
 - 诊断日志覆盖学习通同步/解析、更新检查与**部分**实时胶囊（HUD）/提醒异常，未覆盖所有原生崩溃；不自动上传；胶囊诊断仅最近 5 次且仅本机，不代表系统胶囊真实呈现。
 
 ## 文档索引与归档

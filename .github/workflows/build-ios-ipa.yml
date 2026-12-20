@@ -1,50 +1,379 @@
 name: Build iOS IPA
 
+run-name: Build iOS IPA (${{ inputs.configuration }}) - ${{ inputs.branch || github.ref_name }}
+
 on:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch containing the iOS source to build
+        required: false
+        default: ios-initial-port
+        type: string
+      configuration:
+        description: Xcode build configuration
+        required: true
+        default: Release
+        type: choice
+        options:
+          - Release
+          - Debug
+      scheme:
+        description: Xcode scheme to build
+        required: false
+        default: App
+        type: string
+      artifact_name:
+        description: GitHub Actions artifact name for the IPA
+        required: false
+        default: classup-ios-unsigned-ipa
+        type: string
+      ipa_name:
+        description: File name of the generated IPA
+        required: false
+        default: ClassUp-ios-unsigned.ipa
+        type: string
 
 permissions:
   contents: read
 
+env:
+  # Capacitor 9 requires Xcode 27 or newer. The xcode-27 runner image is
+  # GitHub-hosted and currently ships Xcode 27.1 at this path.
+  DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+  CONFIGURATION: ${{ inputs.configuration }}
+  SCHEME: ${{ inputs.scheme || 'App' }}
+  ARTIFACT_NAME: ${{ inputs.artifact_name || 'classup-ios-unsigned-ipa' }}
+  IPA_NAME: ${{ inputs.ipa_name || 'ClassUp-ios-unsigned.ipa' }}
+  SOURCE_BRANCH: ${{ inputs.branch || github.ref_name }}
+  APP_NAME: App.app
+  WIDGET_TARGET: ClassUpWidget
+  WIDGET_NAME: ClassUpWidget.appex
+  APP_BUNDLE_ID: com.classup.app
+  WIDGET_BUNDLE_ID: com.classup.app.widget
+  APP_GROUP_ID: group.com.classup.app
+
 jobs:
   build:
-    runs-on: macos-15
+    name: macOS unsigned build
+    runs-on: xcode-27
+    timeout-minutes: 90
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_BRANCH }}
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24.24.0
           cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Install dependencies and sync iOS
+      - name: Prepare build logs
         run: |
-          npm ci
-          npm run sync:ios
+          set -euo pipefail
+          mkdir -p build/logs
 
-      - name: Build unsigned iOS app
+      - name: Validate workflow inputs
         run: |
+          set -euo pipefail
+          if [[ ! "$CONFIGURATION" =~ ^(Debug|Release)$ ]]; then
+            echo "::error::Unsupported configuration: $CONFIGURATION (expected Debug or Release)"
+            exit 1
+          fi
+          if [[ ! "$SCHEME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid scheme name: $SCHEME"
+            exit 1
+          fi
+          if [[ ! "$ARTIFACT_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid artifact name: $ARTIFACT_NAME"
+            exit 1
+          fi
+          if [[ ! "$IPA_NAME" =~ ^[A-Za-z0-9._-]+\.ipa$ ]]; then
+            echo "::error::Invalid IPA file name: $IPA_NAME"
+            exit 1
+          fi
+          if [[ ! "$WIDGET_TARGET" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid Widget target name: $WIDGET_TARGET"
+            exit 1
+          fi
+
+      - name: Verify macOS and Xcode toolchain
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR"
+          {
+            echo "Source branch: $SOURCE_BRANCH"
+            echo "Commit: $(git rev-parse HEAD)"
+            sw_vers
+            uname -a
+            xcodebuild -version
+            xcode-select -p
+            node --version
+            npm --version
+            sw_vers -productVersion
+          } | tee build/logs/toolchain.txt
+
+          if ! grep -q '^Xcode 27\.' build/logs/toolchain.txt; then
+            echo "::error::Expected Xcode 27.x, but the selected toolchain is not Xcode 27."
+            exit 1
+          fi
+
+      - name: Install npm dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build web app (vue-tsc + vite)
+        run: |
+          set -euo pipefail
+          npm run build
+          test -f dist/index.html
+
+      - name: Sync Capacitor iOS project
+        run: |
+          set -euo pipefail
+          npx cap sync ios
+          test -f ios/App/App/capacitor.config.json
+          test -f ios/App/App/config.xml
+          test -d ios/App/App/public
+
+      - name: Check Capacitor SPM setup
+        run: |
+          set -euo pipefail
+          if [[ -f ios/App/Podfile ]]; then
+            echo "::error::ios/App/Podfile detected, but this workflow uses Capacitor's Swift Package Manager project."
+            echo "This ClassUp project intentionally has no CocoaPods Podfile. Do not add one without also switching the build to App.xcworkspace and running pod install."
+            exit 1
+          fi
+          test -f ios/App/CapApp-SPM/Package.swift
+          # Git for Windows may materialize a tracked symlink as a plain text file.
+          # Re-create it on the macOS runner so the SPM package still resolves.
+          if [[ ! -L ios/App/CapApp-SPM/symlinks/capacitor-ios ]]; then
+            echo "Re-creating SPM symlink for @capacitor/ios..."
+            mkdir -p ios/App/CapApp-SPM/symlinks
+            rm -f ios/App/CapApp-SPM/symlinks/capacitor-ios
+            ln -s ../../../../node_modules/@capacitor/ios ios/App/CapApp-SPM/symlinks/capacitor-ios
+          fi
+          test -L ios/App/CapApp-SPM/symlinks/capacitor-ios
+          test -d ios/App/CapApp-SPM/symlinks/capacitor-ios
+          echo "CocoaPods: not required (no ios/App/Podfile)."
+          echo "Swift Package Manager: ios/App/CapApp-SPM is present and its Capacitor symlink resolves."
+
+      - name: Check Xcode project and schemes
+        run: |
+          set -euo pipefail
+          xcodebuild -list -project ios/App/App.xcodeproj \
+            | tee build/logs/xcodebuild-list.txt
+          xcodebuild -list -project ios/App/App.xcodeproj -json \
+            > build/logs/xcodebuild-list.json
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          with open("build/logs/xcodebuild-list.json", encoding="utf-8") as handle:
+              data = json.load(handle)
+          project = data.get("project", {})
+          schemes = set(project.get("schemes", []))
+          targets = set(project.get("targets", []))
+          configurations = set(project.get("configurations", []))
+          scheme = os.environ["SCHEME"]
+          widget_target = os.environ["WIDGET_TARGET"]
+
+          if scheme not in schemes:
+              sys.exit(f"Scheme '{scheme}' was not found. Available: {sorted(schemes)}")
+          if widget_target not in targets:
+              sys.exit(f"Widget target '{widget_target}' was not found. Available: {sorted(targets)}")
+          for required in ("Debug", "Release"):
+              if required not in configurations:
+                  sys.exit(f"Build configuration '{required}' was not found. Available: {sorted(configurations)}")
+          print(f"Verified scheme: {scheme}")
+          print(f"Verified targets: {sorted(targets)}")
+          print(f"Verified configurations: {sorted(configurations)}")
+          PY
+
+      - name: Verify App Group entitlements
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import sys
+
+          expected_group = os.environ["APP_GROUP_ID"]
+          files = [
+              "ios/App/App/App.entitlements",
+              "ios/App/WidgetExtension/WidgetExtension.entitlements",
+          ]
+          for path in files:
+              with open(path, "rb") as handle:
+                  entitlements = plistlib.load(handle)
+              groups = entitlements.get("com.apple.security.application-groups", [])
+              if expected_group not in groups:
+                  sys.exit(f"{path} does not contain App Group {expected_group}: {groups}")
+              print(f"Verified App Group in {path}: {groups}")
+          PY
+
+      - name: Build Widget Extension
+        run: |
+          set -euo pipefail
           xcodebuild \
             -project ios/App/App.xcodeproj \
-            -scheme App \
-            -configuration Release \
+            -target "$WIDGET_TARGET" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphoneos \
+            ONLY_ACTIVE_ARCH=NO \
+            SYMROOT="$PWD/build/WidgetProducts" \
+            OBJROOT="$PWD/build/WidgetIntermediates" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build/logs/xcodebuild-widget.log
+          test -d "build/WidgetProducts/${CONFIGURATION}-iphoneos/${WIDGET_NAME}"
+          echo "Widget Extension build product: build/WidgetProducts/${CONFIGURATION}-iphoneos/${WIDGET_NAME}"
+
+      - name: Build iOS App with embedded Widget
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build/logs/xcodebuild-app.log
+
+      - name: Verify app, Widget, identifiers, versions and App Groups
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/DerivedData/Build/Products/${CONFIGURATION}-iphoneos/${APP_NAME}"
+          APPEX="$APP/PlugIns/${WIDGET_NAME}"
+          test -d "$APP"
+          test -d "$APPEX"
+          plutil -lint "$APP/Info.plist"
+          plutil -lint "$APPEX/Info.plist"
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import sys
+
+          app_path = os.path.join(
+              os.getcwd(), "build/DerivedData/Build/Products",
+              f"{os.environ['CONFIGURATION']}-iphoneos", os.environ["APP_NAME"],
+          )
+          appex_path = os.path.join(app_path, "PlugIns", os.environ["WIDGET_NAME"])
+          with open(os.path.join(app_path, "Info.plist"), "rb") as handle:
+              app_info = plistlib.load(handle)
+          with open(os.path.join(appex_path, "Info.plist"), "rb") as handle:
+              widget_info = plistlib.load(handle)
+
+          checks = {
+              "App CFBundleIdentifier": (app_info.get("CFBundleIdentifier"), os.environ["APP_BUNDLE_ID"]),
+              "Widget CFBundleIdentifier": (widget_info.get("CFBundleIdentifier"), os.environ["WIDGET_BUNDLE_ID"]),
+              "Widget NSExtensionPointIdentifier": (
+                  widget_info.get("NSExtension", {}).get("NSExtensionPointIdentifier"),
+                  "com.apple.widgetkit-extension",
+              ),
+              "Widget CFBundleShortVersionString": (
+                  widget_info.get("CFBundleShortVersionString"),
+                  app_info.get("CFBundleShortVersionString"),
+              ),
+              "Widget CFBundleVersion": (
+                  widget_info.get("CFBundleVersion"),
+                  app_info.get("CFBundleVersion"),
+              ),
+          }
+          for label, (actual, expected) in checks.items():
+              if actual != expected:
+                  sys.exit(f"{label} mismatch: actual={actual!r}, expected={expected!r}")
+              print(f"Verified {label}: {actual}")
+
+          capabilities = app_info.get("UIRequiredDeviceCapabilities", [])
+          if isinstance(capabilities, dict):
+              capabilities = list(capabilities)
+          if "armv7" in capabilities:
+              sys.exit("UIRequiredDeviceCapabilities still contains obsolete armv7; current iOS 16+ devices are arm64 only.")
+          if capabilities:
+              print(f"Verified UIRequiredDeviceCapabilities: {capabilities}")
+
+          for label, bundle, bundle_path in (
+              ("App", app_info, app_path),
+              ("Widget", widget_info, appex_path),
+          ):
+              executable = bundle.get("CFBundleExecutable")
+              if not executable:
+                  sys.exit(f"{label} has no CFBundleExecutable")
+              executable_path = os.path.join(bundle_path, executable)
+              if not os.path.isfile(executable_path):
+                  sys.exit(f"{label} executable is missing: {executable_path}")
+              if not os.access(executable_path, os.X_OK):
+                  sys.exit(f"{label} executable is not executable: {executable_path}")
+              print(f"Verified {label} executable: {executable}")
+          PY
+          echo "Build products: $APP and $APPEX"
 
       - name: Package unsigned IPA
         run: |
+          set -euo pipefail
+          APP="$PWD/build/DerivedData/Build/Products/${CONFIGURATION}-iphoneos/${APP_NAME}"
+          APPEX="$APP/PlugIns/${WIDGET_NAME}"
+          test -d "$APPEX"
+
+          rm -rf Payload build/ipa-check
           mkdir -p Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/App.app Payload/
-          ditto -c -k --sequesterRsrc --keepParent Payload ClassUp-ios-unsigned.ipa
+          ditto "$APP" "Payload/${APP_NAME}"
+          test -d "Payload/${APP_NAME}/PlugIns/${WIDGET_NAME}"
+
+          rm -f "$IPA_NAME"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME"
+          unzip -l "$IPA_NAME" | tee build/logs/ipa-contents.txt
+          unzip -q "$IPA_NAME" -d build/ipa-check
+
+          test -f "build/ipa-check/Payload/${APP_NAME}/Info.plist"
+          test -f "build/ipa-check/Payload/${APP_NAME}/PlugIns/${WIDGET_NAME}/Info.plist"
+          test -d "build/ipa-check/Payload/${APP_NAME}/PlugIns/${WIDGET_NAME}"
+          shasum -a 256 "$IPA_NAME" | tee build/logs/ipa.sha256
+          echo "IPA created: $IPA_NAME"
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: classup-ios-unsigned-ipa
-          path: ClassUp-ios-unsigned.ipa
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.IPA_NAME }}
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}-logs
+          path: build/logs
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Write build summary
+        if: success()
+        run: |
+          set -euo pipefail
+          {
+            echo "### iOS unsigned IPA"
+            echo ""
+            echo "- Source branch: \`$SOURCE_BRANCH\`"
+            echo "- Commit: \`$(git rev-parse HEAD)\`"
+            echo "- Configuration: \`$CONFIGURATION\`"
+            echo "- Scheme: \`$SCHEME\`"
+            echo "- Artifact: \`$ARTIFACT_NAME\`"
+            echo "- Widget: embedded at \`Payload/${APP_NAME}/PlugIns/${WIDGET_NAME}\`"
+            echo "- IPA file: \`$IPA_NAME\`"
+            echo "- SHA-256: \`$(cut -d ' ' -f1 build/logs/ipa.sha256)\`"
+            echo ""
+            echo "The IPA is **unsigned**. It is not directly installable and must be signed for personal use or sideloading."
+          } >> "$GITHUB_STEP_SUMMARY"

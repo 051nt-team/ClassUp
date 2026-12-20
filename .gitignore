@@ -39,6 +39,7 @@ android/.settings/
 # 构建产物 / 签名文件不要提交
 *.apk
 *.aab
+*.ipa
 *.jks
 *.keystore
 
