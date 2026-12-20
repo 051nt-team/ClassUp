@@ -182,10 +182,14 @@ export function getTaskTone(task: LearningTask, now: number = Date.now()): TaskT
 
 export function getTaskStatusLabel(task: LearningTask, now: number = Date.now()): string {
   const s = (task.status || '').trim();
-  if (s) return s;
-  if (isTaskDone(task)) return '已完成';
-  if (isTaskExpired(task, now)) return '已结束';
-  return task.type === 'exam' ? '待考试' : '待完成';
+  if (isTaskDone(task)) return s || '已完成';
+  if (isTaskExpired(task, now)) {
+    // 缓存的原始状态可能已过时（例如截止后仍保存着“待完成”“进行中”），
+    // 以当前时间重算出的过期状态为准；原始状态本身就是过期/结束文案时保留原文。
+    if (s && (containsAny(s, EXPIRED_WORDS) || s.includes('已结束'))) return s;
+    return task.type === 'exam' ? '已结束' : '已过期';
+  }
+  return s || (task.type === 'exam' ? '待考试' : '待完成');
 }
 
 // ------------------------------------------------------------------ 时间整理
