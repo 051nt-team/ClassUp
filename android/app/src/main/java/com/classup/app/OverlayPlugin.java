@@ -140,6 +140,26 @@ public class OverlayPlugin extends Plugin {
         applyToggle(call, OverlayScheduler.KEY_REMINDER_ENABLED, enabled);
     }
 
+    /**
+     * 保存「开机自启动」开关：开机后自动启动后台胶囊/课前提醒服务（不打开 App 界面）。
+     * 关闭后只保留闹钟定时触发，开机时不主动拉起服务。参数 enabled 必填。
+     */
+    @PluginMethod
+    public void setAutoStartEnabled(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled");
+        if (enabled == null) {
+            call.reject("缺少 enabled 参数", "INVALID_ARGUMENT");
+            return;
+        }
+        Context context = getContext();
+        try {
+            OverlayScheduler.setAutoStartEnabled(context, enabled);
+            call.resolve(OverlayScheduler.buildStatus(context));
+        } catch (Exception error) {
+            call.resolve(safeStatus(context));
+        }
+    }
+
 	/**
 	 * 保存全局「通知震动」开关（默认开启）：更新摘要、课程胶囊/悬浮提醒
 	 * 均受此开关控制；关闭后全部不震动。参数 {@code enabled} 必填，缺失时 reject。
@@ -527,6 +547,7 @@ public class OverlayPlugin extends Plugin {
         result.put("overlayAllowed", false);
         result.put("islandEnabled", false);
 		result.put("reminderEnabled", false);
+	result.put("autoStartEnabled", true);
 	result.put("notificationVibrationEnabled", true);
 	result.put("islandMode", OverlayScheduler.MODE_SYSTEM);
 	result.put("islandStyle", OverlayScheduler.ISLAND_STYLE_CLASSIC);
@@ -595,6 +616,7 @@ public class OverlayPlugin extends Plugin {
             result.put("islandEnabled", OverlayScheduler.isIslandEnabled(context));
             result.put("islandMode", OverlayScheduler.islandMode(context));
             result.put("reminderEnabled", OverlayScheduler.isReminderEnabled(context));
+            result.put("autoStartEnabled", OverlayScheduler.isAutoStartEnabled(context));
             result.put("serviceRunning", OverlayService.isRunning());
             result.put("liveUpdateActive", OverlayService.isLiveActive());
             result.put("islandVisible", OverlayService.isIslandVisible());

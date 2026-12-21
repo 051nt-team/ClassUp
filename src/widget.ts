@@ -54,7 +54,7 @@ export interface OpenExactAlarmSettingsResult {
 export interface ScheduleWidgetPlugin {
   updateSchedule(options: { payload: string; progress: number }): Promise<void>;
   clearSchedule(): Promise<void>;
-  requestPinWidget(): Promise<{ supported: boolean; requested: boolean }>;
+  requestPinWidget(): Promise<{ supported: boolean; requested: boolean; homeOpened?: boolean }>;
   setWidgetPrecision(options: {
     highPrecision: boolean;
   }): Promise<Partial<WidgetRefreshStatus>>;
@@ -67,6 +67,8 @@ export const ScheduleWidget = registerPlugin<ScheduleWidgetPlugin>('ScheduleWidg
 export interface PinWidgetResult {
   supported: boolean;
   requested: boolean;
+  /** 是否已将桌面置前（部分 vivo 桌面需要用户手动确认） */
+  homeOpened?: boolean;
 }
 
 /** 浏览器/非安卓环境的默认状态；不含任何原生调度能力 */
@@ -185,6 +187,7 @@ export async function requestPinScheduleWidget(): Promise<PinWidgetResult> {
     return {
       supported: !!result?.supported,
       requested: !!result?.requested,
+      ...(result?.homeOpened ? { homeOpened: true } : {}),
     };
   } catch {
     return { supported: false, requested: false };

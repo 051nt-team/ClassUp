@@ -5,7 +5,7 @@
 > 与西安邮电大学官方无关；教务导入仅用于个人学习；**不提供任何刷课渠道**。
 
 - 作者 suiya111 · 2391518106@qq.com · [GitHub](https://github.com/051nt-team/ClassUp) · [蓝奏云下载（提取码 7fhg）](https://wwbng.lanzouq.com/b01jtn2dhg)
-- 重要贡献者：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)
+- 重要贡献者：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)、[ruosha](https://github.com/ruosha)、[HanafudaStore](https://github.com/HanafudaStore)
 
 ## 功能
 
@@ -16,17 +16,18 @@
 - **教务导入**：Android/iOS 通过学校统一身份认证；确认开学第一周周一（非周一归一），跳当前周；密码仅在本次请求内存中使用，不保存。
 - **分享**：文本/系统分享/复制/二维码生成与图片分享/App 内扫码；兼容 `CLASSUP-SHARE-V1.` 旧文本码与 `CLASSUP-SHARE-QR1.` 压缩二维码；预览确认覆盖。
 - **小组件（4×2）**：未上课程/剩余节数/已上总/进度；原生按当前时间重算；默认低功耗可能延迟几分钟。**首次启动询问高精度刷新（「去设置开启」）：关闭弹层并打开 App 设置、滚动到「桌面小组件」高精度入口，目标按钮 `.guide-target` 灰色脉冲（`guide-gray-pulse-*` 1.4s）+ `guide-tip-precision`「高精度刷新」；不自动打开系统设置**；在设置点「一键开启」才保存高精度（缺「闹钟和提醒」时自动打开精确闹钟设置）；拒绝写 `classup.widget.precisionPrompted=1`，设置保留一键开启；已开启自动跳过并标记；设置中无开关。
+- **小组件一键添加兼容**：点击「＋ 添加桌面小组件」先立即反馈，不再被课表同步阻塞；请求携带小组件预览图；部分 vivo/iQOO 桌面不主动弹确认框时自动回桌面，并提示「长按桌面空白处 → 原子组件 → ClassUp 今日课程」；完全不支持时给出手动添加指引。
 - **学习通（只读，仅作业）**：「学习」内 WebView 手动登录；只同步作业，**不再检测/展示考试**（移除考试页签、考试标签、考试提示、考试接口请求；旧缓存里的考试条目与考试 warning 自动过滤）；待完成/全部筛选、按时间排序、任务缓存、在带登录态的内置页面打开原页；非官方只读，尚未用真实账号全量验收（发布前需补）；不刷课/刷题/自动答题/提交。
-- **使用指导**：首次或 `GUIDE_VERSION` 变化自动展示（可跳过）、可回放；`GUIDE_VERSION=1.5.0`（不强制重看；文字已同步「耗电行为控制」、胶囊样式与学习通仅作业）；已同步创意工坊、通知震动与胶囊诊断说明。
+- **使用指导**：首次或 `GUIDE_VERSION` 变化自动展示（可跳过）、可回放；`GUIDE_VERSION=1.5.0`（不强制重看；文字已同步「耗电行为控制」、胶囊样式与学习通仅作业）；已同步创意工坊、通知震动、开机自启动与课表文字动效说明。
 - **创意工坊**：更多功能 →「创意工坊」或 设置 →「创意工坊」；**整体风格** 6 套（原味/海盐/暖阳/森野/香芋/极简，切换 CSS 变量并同步推荐主题色）、**主题色** 8 内置 + 自定义（同步到原生主题色胶囊）、**液态玻璃**、**桌面图标** 2 个内置预设（默认蓝 `change-the-color…` 与工坊紫 `an-android-app-icon…`，**不允许上传**）、**胶囊样式** 3 套圆角长条药丸（黑色/浅色/主题色，仅自定义悬浮胶囊；系统胶囊由系统渲染；说明与选项不再使用其他称呼）、以及壁纸/开屏/小组件/胶囊快捷入口。所有改动只保存在本机。
-- **动效**：设置 →「动效」默认收起，可展开；保留拖课落位、今日面板、今日结束态、按压手感、当前时间线、空态与加载、成功反馈、触感震动 8 项，默认全部开启，可逐项关闭并保存在本机 `classup.settings.v1.effects`。
+- **动效**：设置 →「动效」默认收起，可展开；保留拖课落位、今日面板、今日结束态、按压手感、当前时间线、空态与加载、课表文字滚动、成功反馈、触感震动 9 项，除「课表文字滚动」默认关闭外其余默认开启，可逐项切换并保存在本机 `classup.settings.v1.effects`。关闭「课表文字滚动」时，课表文字静止、课名最多两行显示。
 - **启动弹层**：开屏页（若开启）→ 首次使用指导 → 实时胶囊首次询问 → 高精度刷新首次询问 → 实时更新首次询问 → 新版本更新弹窗严格串行；诊断/反馈/设置/胶囊诊断打开期间待弹更新挂起，关闭后续跑；待弹更新保留到前序结束，不丢失。
 - **诊断与反馈**：本机脱敏日志；更多功能→「诊断反馈」或「设置 → 应用与更新 → 诊断与反馈」查看/复制/邮件 `2391518106@qq.com`/GitHub Issue；完整日志先复制、邮件/Issue 仅预填精简版；不自动上传、不含敏感数据。
 - **意见反馈**：更多功能→「意见反馈」或「设置 → 应用与更新 → 意见反馈」；轻量表单（主题+意见内容），可选复制/邮件/GitHub Issue，**不携带诊断日志**；不含账号/密码/Cookie/课表/任务正文。
-- **实时胶囊与悬浮**：首次询问；默认系统实时胶囊（HUD，Android 16+ Live Updates），不需悬浮窗；**UI 不再建议/推荐自定义悬浮**（HudPrompt 系统胶囊为主按钮、自定义中性；设置/诊断/使用指导无 OEM 建议或切换入口；原生 `suggestCustomCapsule` 与自动 OEM 卡片兜底保留）；首次询问不自动打开系统设置；权限在 设置 →「权限设置」一键打开。**实时更新首次询问（`RealtimePrompt.vue`）**：条件=原生、支持实时胶囊、已启用系统胶囊且系统模式、`promotedAllowed=false`、未问过（`classup.liveUpdate.prompted`）；标题「开启实时更新？」，点「去设置开启」→打开设置、滚动并灰色高亮 `perm-liveupdate` + `guide-tip-liveupdate`「实时更新」（不再用“点这里…”），不自动跳系统设置；点设置里的「实时更新」按钮才打开系统页；拒绝写标记；HUD 未启用/自定义/已允许不弹不标记；之后在设置启用/切系统胶囊且未允许时直接高亮；目标点击/关闭设置/失效/重开清除。上课/课前 30 分钟展示、课前 30 分钟可弹卡片；系统胶囊是否真实呈现由系统/厂商决定。一加设备会在首次胶囊询问、设置和胶囊诊断中提示到系统设置 → 通知与状态栏 → 流体云（实时活动）打开权限。**自定义悬浮胶囊样式在创意工坊设置（参考 Apple 胶囊：黑/浅/主题色药丸）**。
+- **实时胶囊与悬浮**：首次询问；默认系统实时胶囊（HUD，Android 16+ Live Updates），不需悬浮窗；**UI 不再建议/推荐自定义悬浮**（HudPrompt 系统胶囊为主按钮、自定义中性；设置/诊断/使用指导无 OEM 建议或切换入口；原生 `suggestCustomCapsule` 与自动 OEM 卡片兜底保留）；首次询问不自动打开系统设置；权限在 设置 →「权限设置」一键打开。**实时更新首次询问（`RealtimePrompt.vue`）**：条件=原生、支持实时胶囊、已启用系统胶囊且系统模式、`promotedAllowed=false`、未问过（`classup.liveUpdate.prompted`）；标题「开启实时更新？」，点「去设置开启」→打开设置、滚动并灰色高亮 `perm-liveupdate` + `guide-tip-liveupdate`「实时更新」（不再用“点这里…”），不自动跳系统设置；点设置里的「实时更新」按钮才打开系统页；拒绝写标记；HUD 未启用/自定义/已允许不弹不标记；之后在设置启用/切系统胶囊且未允许时直接高亮；目标点击/关闭设置/失效/重开清除。上课/课前 30 分钟展示、课前 30 分钟可弹卡片；课前提醒优先使用精确调度（允许「精确闹钟」后更准时），未允许时降级为普通后台定时，可能延迟几分钟；提醒仍是普通悬浮卡片/通知，不响闹钟铃声。**「开机自启动」默认开启**：开机后自动恢复后台胶囊/课前提醒服务，不打开 App 界面；关闭后仍按课程时间提醒。系统胶囊是否真实呈现由系统/厂商决定。一加设备会在首次胶囊询问、设置和胶囊诊断中提示到系统设置 → 通知与状态栏 → 流体云（实时活动）打开权限。**自定义悬浮胶囊样式在创意工坊设置（参考 Apple 胶囊：黑/浅/主题色药丸）**。
 - **胶囊诊断**：设备/Android/OEM、权限（通知/实时更新/悬浮窗/精确闹钟/耗电行为控制）、开关/服务状态；**「为什么没显示？」按权限自动解释**；测试系统/悬浮（成功「弹出成功」）；模拟课前/上课中/课间+恢复真实课表；**无权限修复/不自动跳设置；不显示 OEM 建议与「切换为自定义悬浮」入口**。
 - **更新与通知**：检查 GitHub Release（启动/回前台自动 24h）；后台 6/12/24h（默认 12）摘要通知、点击回 App、可关/调周期；蓝奏云备用下载 `https://wwbng.lanzouq.com/b01jtn2dhg`（提取码 `7fhg`，不参与版本检测）；**设置 → 应用与更新里「蓝奏云下载」紧邻「GitHub 仓库」，点击时先复制提取码再跳转蓝奏云**（复制走原生 `Clipboard` 插件）；限流：手动 5 分钟冷却、自动 24h 节流、403/429 按 `Retry-After`/`X-RateLimit-Reset` 退避 1 分钟–6 小时；**1.5.0 起 API 403/429 时原生改用 Releases Atom 兜底（不消耗 API 配额），前端 JS 检查被限流时再调用原生 `checkUpdateNow`，不再只显示「请求过于频繁」**；Atom 不含 APK 直链时弹窗退回「前往 GitHub Releases」；旧 `classup-updates` 渠道改为 `classup-updates-v2`（无振动渠道 + 原生震动）；未认证 60 次/小时。**1.5.0 起「发现新版本」弹窗优先显示本机更新内容（`src/changelog.ts`，按目标版本匹配），GitHub 正文仅作兜底；设置 → 应用与更新新增「本版更新内容」入口**。发现新版本弹窗提供「忽略此版本」：同版本不再弹窗，出现更新版本时重新提示。
-- **设置**：壁纸、液态玻璃、主题色盘、开屏页（App 内页面，默认关；图片/3 样式/预览）、创意工坊、动效（默认收起的 8 项开关）、实时胶囊与悬浮（胶囊样式/课前悬浮/通知震动/测试胶囊/诊断）、桌面小组件（高精度一键开启）、**权限设置**（通知/实时更新/悬浮窗/精确闹钟/耗电行为控制 5 个一键打开）、应用与更新（版本/检查更新/本版更新内容/指导/诊断/意见反馈/贡献者/更新通知）；沿革：1.4.0 原「关于」→「设置」；1.4.1「外观」→「设置」、页面内原「设置」区块→「应用与更新」；1.5.0 新增创意工坊；1.5.0 权限入口统一「耗电行为控制」，新增本版更新内容；本版新增可收起的「动效」设置。
+- **设置**：壁纸、液态玻璃、主题色盘、开屏页（App 内页面，默认关；图片/3 样式/预览）、创意工坊、动效（默认收起的 9 项开关）、实时胶囊与悬浮（胶囊样式/课前悬浮/开机自启动/通知震动/测试胶囊/诊断）、桌面小组件（高精度一键开启）、**权限设置**（通知/实时更新/悬浮窗/精确闹钟/耗电行为控制 5 个一键打开）、应用与更新（版本/检查更新/本版更新内容/指导/诊断/意见反馈/贡献者/更新通知）；沿革：1.4.0 原「关于」→「设置」；1.4.1「外观」→「设置」、页面内原「设置」区块→「应用与更新」；1.5.0 新增创意工坊；1.5.0 权限入口统一「耗电行为控制」，新增本版更新内容；本版新增可收起的「动效」设置。
 
 ## 操作速查
 
@@ -41,7 +42,7 @@
 | 本版更新内容 / 发现新版本更新说明 | 设置 → 应用与更新 →「本版更新内容」；发现新版本时弹窗优先显示 `src/changelog.ts` 中的同版本内容（可同步到 GitHub Release 正文） |
 | 使用指导回放 / 诊断与反馈 / 意见反馈 | 更多功能，或 设置 → 应用与更新；指导首次/`GUIDE_VERSION` 更新后自动弹；意见反馈为轻量表单（不带日志） |
 | 权限一键打开 / 高精度刷新 | 设置 →「权限设置」5 个一键按钮；设置 →「桌面小组件」一键开启高精度（或首次启动询问「去设置开启」→设置滚动/灰色闪动指引） |
-| 实时胶囊 / 通知震动 / 胶囊诊断 / 测试胶囊 | 设置 → 实时胶囊与悬浮提醒（胶囊样式系统/自定义、课前悬浮提醒、全局「通知震动」、测试胶囊、胶囊诊断） |
+| 实时胶囊 / 通知震动 / 胶囊诊断 / 测试胶囊 | 设置 → 实时胶囊与悬浮提醒（胶囊样式系统/自定义、课前悬浮提醒、开机自启动、全局「通知震动」、测试胶囊、胶囊诊断） |
 
 ## 技术栈与目录
 
@@ -56,7 +57,7 @@ android/app/src/main/java/com/classup/app/  *Plugin.java、ScheduleWidget* / Wid
 ios/  App.xcodeproj、Swift 插件、ClassUpWidget Extension、CapApp-SPM；build-ios.ps1 / ios-build.psd1 为 Windows 端 iOS 构建入口与配置
 tests/  iOS 构建脚本、Git/gh Mock、workflow 静态校验与共享 Scheme 检查
 assets/ icon-primary.png / icon-workshop.png（创意工坊图标源）；scripts/ gen-icons.mjs（生成 launcher 图标/启动图）
-docs/ 发布指南（RELEASE-*.md，当前 1.5.0）、Java 审计说明、自定义胶囊方案（CUSTOM-CAPSULE-REDESIGN.md，仅方案未实现）。
+docs/ 发布指南（RELEASE-*.md，当前 1.5.1）、Java 审计说明、自定义胶囊方案（CUSTOM-CAPSULE-REDESIGN.md，仅方案未实现）。
 ```
 
 ## 运行、构建与签名
@@ -80,7 +81,7 @@ npm run android               # sync 后打开 Android Studio
 
 > **JDK 21/Gradle 清理（优先 21，兼容 21–24）**：已移除强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；1.4.2 起 `android/gradle.properties` 不再固定 `org.gradle.java.home`，`android/settings.gradle` 去掉 foojay toolchain 插件；AGP 9.5.3 保留已验证。JDK 21 来源：`.\build.ps1` 自动设 `JAVA_HOME`、直接 `gradlew.bat` 用 `JAVA_HOME` 或用户级 `%USERPROFILE%\.gradle\gradle.properties` 的 `org.gradle.java.home`（勿提交）、Android Studio 用 IDE Gradle JDK；jlink/AS 排障见 RELEASE-1.4.2。
 
-当前 **1.5.0（versionCode 10）**；1.5.0 初版（9）、1.4.2（8）、1.4.1（7；**仓库当前没有该 tag，发布前确认 GitHub Release**）、1.4.0（6）。版本在 `package.json`、`package-lock.json`（顶层与 `packages[""]`）、`android/app/build.gradle`；发布递增版本/Tag（`v1.5.0`），签名 APK 作为 Release 资产。详见 [RELEASE-1.5.0](docs/RELEASE-1.5.0.md)。
+当前 **1.5.1（versionCode 11）**；上一版 1.5.0（10）、1.5.0 初版（9）、1.4.2（8）、1.4.1（7；**仓库当前没有该 tag，发布前确认 GitHub Release**）、1.4.0（6）。版本在 `package.json`、`package-lock.json`（顶层与 `packages[""]`）、`android/app/build.gradle`；发布递增版本/Tag（`v1.5.1`），签名 APK 作为 Release 资产。详见 [RELEASE-1.5.1](docs/RELEASE-1.5.1.md)。
 
 ## iOS 构建
 
@@ -288,24 +289,29 @@ pwsh -NoProfile -File .\tests\Test-BuildIos.ps1
 | 文档 | 内容 |
 |---|---|
 | [README.md](README.md) | 概览/功能/操作/构建/隐私/限制/更新记录 |
-| [docs/RELEASE-1.5.0.md](docs/RELEASE-1.5.0.md) | **当前版本**发布指南：耗电行为控制/胶囊样式/学习通仅作业/更新内容来源/验收/构建签名/Release 草稿 |
+| [docs/RELEASE-1.5.1.md](docs/RELEASE-1.5.1.md) | **当前版本**发布指南：课表文字滚动默认关闭/vivo 小组件修复/开机自启动/提醒精度/验收/构建签名/Release 草稿 |
 | [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md) | 原生职责/线程/权限安全/取舍/审计清单 |
 | [docs/CUSTOM-CAPSULE-REDESIGN.md](docs/CUSTOM-CAPSULE-REDESIGN.md) | 自定义悬浮胶囊样式改造方案（**仅方案未实现**；单窗双态「ClassUp 胶囊」、48dp 收起/304dp 展开、NOTICE 互斥、长文本滚动、主题/无障碍、实现映射/分阶段/验收；待后续任务） |
-| 归档：[1.4.2](docs/RELEASE-1.4.2.md) · [1.4.1](docs/RELEASE-1.4.1.md) · [1.4.0](docs/RELEASE-1.4.0.md) · [1.3.0](docs/RELEASE-1.3.0.md) · [1.2.0](docs/RELEASE-1.2.0.md) · [1.1.1](docs/RELEASE-1.1.1.md) · [1.1](docs/RELEASE-1.1.md) | 历史发布指南（保留当时事实） |
+| 归档：[1.5.0](docs/RELEASE-1.5.0.md) · [1.4.2](docs/RELEASE-1.4.2.md) · [1.4.1](docs/RELEASE-1.4.1.md) · [1.4.0](docs/RELEASE-1.4.0.md) · [1.3.0](docs/RELEASE-1.3.0.md) · [1.2.0](docs/RELEASE-1.2.0.md) · [1.1.1](docs/RELEASE-1.1.1.md) · [1.1](docs/RELEASE-1.1.md) | 历史发布指南（保留当时事实） |
 
-> 历史文档保留当时事实与旧称呼（「外观」「关于」、旧 JDK 路径、已被取代的行为），仅加归档横幅与少量勘误说明；以 1.5.0 为准；当前版本发布指南为 `RELEASE-1.5.0.md`，方案文档仍为后续扩展。
+> 历史文档保留当时事实与旧称呼（「外观」「关于」、旧 JDK 路径、已被取代的行为），仅加归档横幅与少量勘误说明；以 1.5.1 为准；当前版本发布指南为 `RELEASE-1.5.1.md`，方案文档仍为后续扩展。
 >
 > 历史归档校正：仓库当前没有 `v1.4.1` tag（是否已发布以 GitHub 为准，发布前确认）；v1.2.0 tag 的 `package.json` 仍 1.1.1（发布包由工作树构建）、v1.0.0 tag 与发布包版本/权限不一致；1.1.2/1.2.1/1.3.1 回滚版号未发布（versionCode 4/5/6 实际由 1.2.0/1.3.0/1.4.0 使用）。以上依据各历史指南、tag 与发布包核对；本机审计明细不进仓库。
 
 ## 更新记录
 
+### v1.5.1（versionCode 11）
+- **课表文字滚动默认关闭**：课表文字静止、课名最多两行；可在 设置 → 动效 手动开启滚动；升级时首次加载会把旧设置中的 courseText 迁移为关闭。
+- **vivo 小组件兼容**：一键添加先即时反馈、不阻塞同步；请求带预览图；vivo/iQOO 回桌面并给出手动路径。
+- 版本 1.5.1/11；`GUIDE_VERSION` 仍为 1.5.0（不强制重看）；最终构建 09:14:37（调试）/09:14:46（未签名），assets `index-BRfzGj37.js` / `index-_SMF6jEl.css`；测试：v151-new 10/11（1 项并发创意工坊文案旧断言）、v151-changelog-unit 6/6、final-android 9 通过/1 跳过、final-features-browser 12/12、widget-fallback 5/5、reminder-precision 6/6、hud-exact-hint 2/2、autostart-ui 6/6、vib-lifecycle 3/3。
+
 ### v1.5.0（versionCode 10）
-- **本版增补**：设置「动效」可收起/8 项默认开启；新版本弹窗「忽略此版本」；课程按实际日期置灰；每日课程切换去跳变；分享按钮 2×2 自适应；关闭双指缩放；一加流体云权限提示。
+- **本版增补**：设置「动效」可收起/9 项默认开启；新版本弹窗「忽略此版本」；课程按实际日期置灰；每日课程切换去跳变；分享按钮 2×2 自适应；关闭双指缩放；一加流体云权限提示。
 - **耗电行为控制**：权限设置入口、不可用提示、诊断标签与状态统一为「耗电行为控制」（不再显示旧称「电池优化」）；底层仍读取 Android 电池优化白名单状态。
 - **学习通仅作业**：移除考试检测/考试页签/考试标签/考试提示/考试接口请求；旧缓存考试任务和考试 warning 不再显示；`fetchTasks` 忽略旧 `includeExams` 参数，返回空 exams 兼容。
 - **胶囊样式命名**：创意工坊「胶囊样式」标题与说明移除旧称呼；三套改名黑色/浅色/主题色胶囊。自定义胶囊固定为圆角长条药丸（22dp/28dp），XML 兜底也改为药丸并在 addView 前按用户样式绘制，不会先出现旧方形圆角。
 - **更新内容来源**：新增 `src/changelog.ts`；「发现新版本」弹窗优先显示同版本本地内容，GitHub 正文作兜底；新增 设置 → 应用与更新 →「本版更新内容」；`resolveUpdateNotes` 单测 6/6。
-- 版本 1.5.0/10、`GUIDE_VERSION` 仍为 1.5.0（不强制重看，指导文字同步）；最终构建 15:10:36（调试）/15:13:17（未签名），assets `index-CVo5pc6P.js` / `index-CkkirgHZ.css`；测试：v151-new 10/11（唯一失败为并发改动后的创意工坊文案断言，未回滚他人改动并保持原样）、v151-changelog-unit 6/6、v150-workshop 22/22、v143 69/69、v144-realtime 57/57、v144-regression 46/46、v146 14/14、final-android 10/10、vib-lifecycle 3/3、final-features-browser 11/11、update-ignore 5/5。真机 OnePlus PLR110 本轮在线但为避免打断用户使用未安装；1.5.0 验收以模拟器为主。详见 RELEASE-1.5.0。
+- 版本 1.5.0/10、`GUIDE_VERSION` 仍为 1.5.0（不强制重看，指导文字同步）；最终构建 08:57:57（调试）/08:58:24（未签名），assets `index-BBehTLoL.js` / `index-CaBCE3km.css`；测试：v151-new 10/11（唯一失败为并发改动后的创意工坊文案断言，未回滚他人改动并保持原样）、v151-changelog-unit 6/6、v150-workshop 22/22、v143 69/69、v144-realtime 57/57、v144-regression 46/46、v146 14/14、reminder-precision 6/6、hud-exact-hint 2/2、autostart-ui 6/6（模拟器重启验证：开启时启动服务、关闭时不启动服务）、widget-fallback 5/5（同步卡死不阻塞/不支持桌面给出指引/原生请求结构与预览）、final-android 9 通过/1 跳过（置灰用例因当前无已结束课程跳过）、vib-lifecycle 3/3、final-features-browser 12/12（含课表文字不动/两行与贡献者）、update-ignore 5/5。真机 OnePlus PLR110 本轮在线但为避免打断用户使用未安装；1.5.0 验收以模拟器为主。详见 RELEASE-1.5.0。
 
 ### v1.5.0 初版（versionCode 9）
 - **创意工坊**：6 套整体配色（CSS 变量 + 推荐主题色）、2 个内置桌面图标（默认新蓝图标 / 工坊紫，**不可上传**）、3 套 Apple 圆角长条胶囊样式（黑/浅/主题色）、主题色/液态玻璃/壁纸/开屏/小组件/胶囊快捷入口；主题色同步原生。
@@ -325,8 +331,8 @@ pwsh -NoProfile -File .\tests\Test-BuildIos.ps1
 ### 更早
 - v1.3.0（5）、v1.2.0（4）、v1.1.1（3）、v1.1.0（2）、v1.0.0（1）；变更见下方历史发布指南。
 
-各版本发布指南：[RELEASE-1.5.0](docs/RELEASE-1.5.0.md)、[1.4.2](docs/RELEASE-1.4.2.md)、[1.4.1](docs/RELEASE-1.4.1.md)、[1.4.0](docs/RELEASE-1.4.0.md)、[1.3.0](docs/RELEASE-1.3.0.md)、[1.2.0](docs/RELEASE-1.2.0.md)、[1.1.1](docs/RELEASE-1.1.1.md)、[1.1](docs/RELEASE-1.1.md)。
+各版本发布指南：[RELEASE-1.5.1](docs/RELEASE-1.5.1.md)、[RELEASE-1.5.0](docs/RELEASE-1.5.0.md)、[1.4.2](docs/RELEASE-1.4.2.md)、[1.4.1](docs/RELEASE-1.4.1.md)、[1.4.0](docs/RELEASE-1.4.0.md)、[1.3.0](docs/RELEASE-1.3.0.md)、[1.2.0](docs/RELEASE-1.2.0.md)、[1.1.1](docs/RELEASE-1.1.1.md)、[1.1](docs/RELEASE-1.1.md)。
 
 ## 贡献者
 
-感谢以下重要贡献者（排名不分先后）：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)。
+感谢以下重要贡献者（排名不分先后）：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)、[ruosha](https://github.com/ruosha)、[HanafudaStore](https://github.com/HanafudaStore)。

@@ -3,8 +3,11 @@ package com.classup.app;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.os.Build;
+import android.os.Bundle;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -171,10 +174,11 @@ public class ScheduleWidgetPlugin extends Plugin {
      * 用户改用手动长按桌面添加，而不是直接抛异常打断体验。</p>
      *
      * <p><b>为什么不让系统直接静默添加：</b>Android 只提供“请求用户确认”的官方 API，最终是否
-     * 添加由 launcher 和用户决定；App 不能绕过。传入 {@code null} 作为 {@code successCallback}
-     * 是因为小组件数据已提前写入，添加后 launcher 会触发 Provider 的 onUpdate（其中会重绘并
-     * 排下一次闹钟），无需额外回调；若需要知道“用户是否点了添加”，可传入 PendingIntent，
-     * 但当前 UI 不需要该结果。</p>
+     * 添加由 launcher 和用户决定；App 不能绕过。请求时传入非空 extras 与小组件预览图，
+     * 兼容部分只在有预览时才弹确认框的厂商桌面；vivo/iQOO 桌面若接受了请求但不主动
+     * 把桌面拉到前台，则主动回到桌面让确认框有机会显示，仍失败时返回 {@code homeOpened}
+     * 供前端提示手动添加。成功回调不需要，是因为小组件数据已提前写入，添加后 launcher
+     * 会触发 Provider 的 onUpdate（其中会重绘并排下一次闹钟）。</p>
      *
      * <p><b>异常处理：</b>部分 OEM launcher 在实现该 API 时可能抛异常；捕获后返回
      * {@code requested=false} 而不是让 JS Promise reject，让前端统一走“请长按桌面手动添加”的提示。
@@ -199,9 +203,35 @@ public class ScheduleWidgetPlugin extends Plugin {
                 getContext(),
                 ScheduleWidgetProvider.class
             );
-            boolean requested = manager.requestPinAppWidget(provider, null, null);
+            // 传非 null extras 和预览图：部分 vivo/OPPO 桌面在缺少 extras/preview 时
+            // 不会弹出确认框；即使桌面忽略预览，也不影响标准实现。
+            Bundle extras = new Bundle();
+            try {
+                Bitmap preview = ScheduleWidgetProvider.buildPreviewBitmap(getContext());
+                if (preview != null) {
+                    extras.putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview);
+                }
+            } catch (Throwable ignored) {
+                // 预览失败继续用空 extras 请求
+            }
+            boolean requested = manager.requestPinAppWidget(provider, extras, null);
             result.put("supported", true);
             result.put("requested", requested);
+            boolean homeOpened = false;
+            if (requested && "vivo".equals(OverlayScheduler.oem())) {
+                // 部分 OriginOS 版本会接受请求但不主动把桌面拉到前台；
+                // 主动回桌面，让系统确认框有机会显示；若仍未显示，用户可立即长按桌面手动添加。
+                try {
+                    Intent home = new Intent(Intent.ACTION_MAIN);
+                    home.addCategory(Intent.CATEGORY_HOME);
+                    home.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(home);
+                    homeOpened = true;
+                } catch (Exception ignored) {
+                    // 打不开桌面不影响返回 requested，前端仍会提示手动添加
+                }
+            }
+            result.put("homeOpened", homeOpened);
             call.resolve(result);
         } catch (Exception error) {
             // 与“launcher 不支持”等价处理：让前端提示手动添加，避免崩溃或卡住加载态。

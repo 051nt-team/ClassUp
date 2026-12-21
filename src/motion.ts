@@ -14,6 +14,7 @@ export type EffectKey =
   | 'press'
   | 'nowLine'
   | 'emptyStates'
+  | 'courseText'
   | 'success'
   | 'haptics';
 
@@ -24,6 +25,7 @@ export interface EffectSettings {
   press: boolean;
   nowLine: boolean;
   emptyStates: boolean;
+  courseText: boolean;
   success: boolean;
   haptics: boolean;
 }
@@ -42,6 +44,7 @@ export const EFFECT_KEYS: EffectKey[] = [
   'press',
   'nowLine',
   'emptyStates',
+  'courseText',
   'success',
   'haptics',
 ];
@@ -53,6 +56,7 @@ export const DEFAULT_EFFECTS: EffectSettings = {
   press: true,
   nowLine: true,
   emptyStates: true,
+  courseText: false,
   success: true,
   haptics: true,
 };
@@ -64,6 +68,7 @@ export const EFFECT_OPTIONS: EffectOption[] = [
   { key: 'press', label: '按压手感', hint: '课程卡按下轻微缩小并加阴影，关闭课程卡水波纹' },
   { key: 'nowLine', label: '当前时间线', hint: '周/日课表显示当前时间线与今日表头高亮' },
   { key: 'emptyStates', label: '空态与加载', hint: '空课表插画、空周提示气泡、学习页 3 行骨架' },
+  { key: 'courseText', label: '课表文字滚动', hint: '默认关闭：课表文字静止，课名最多显示两行；开启后溢出时缓慢滚动' },
   { key: 'success', label: '成功反馈', hint: '成功提示带勾选图标和描边动画' },
   { key: 'haptics', label: '触感震动', hint: '拖课、切周/切页、成功时短震动' },
 ];

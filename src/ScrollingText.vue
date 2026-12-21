@@ -50,6 +50,10 @@ const props = withDefaults(
     maxDurationMs?: number;
     /** 外部控制暂停（如页面切换、拖拽中） */
     paused?: boolean;
+    /** 是否允许滚动；false 时始终静止（课表「不动」模式） */
+    animated?: boolean;
+    /** 静止时最多显示的行数；>1 时允许换行并用 line-clamp 截断 */
+    lines?: number;
   }>(),
   {
     tag: 'span',
@@ -66,6 +70,8 @@ const props = withDefaults(
     minDurationMs: MARQUEE_DEFAULTS.minDurationMs,
     maxDurationMs: MARQUEE_DEFAULTS.maxDurationMs,
     paused: false,
+    animated: true,
+    lines: 1,
   },
 );
 
@@ -103,7 +109,8 @@ const metrics = computed(() =>
 
 const reduced = computed(() => props.respectReducedMotion && reducedMotion.value);
 const overflowing = computed(() => metrics.value.overflowing);
-const scrolling = computed(() => overflowing.value && !reduced.value);
+const scrolling = computed(() => props.animated && overflowing.value && !reduced.value);
+const multiline = computed(() => !scrolling.value && props.lines > 1);
 const paused = computed(
   () =>
     props.paused ||
@@ -320,7 +327,8 @@ onBeforeUnmount(() => {
     :is="tag"
     ref="rootEl"
     class="scrolling-text"
-    :class="{ 'is-scrolling': scrolling, 'is-paused': paused }"
+    :class="{ 'is-scrolling': scrolling, 'is-paused': paused, 'is-multiline': multiline }"
+    :style="{ '--marquee-lines': `${props.lines}` }"
     :data-scrolling="scrolling ? 'true' : 'false'"
     :data-overflow="overflowing ? 'true' : 'false'"
     :data-marquee-mode="props.mode"
@@ -328,6 +336,8 @@ onBeforeUnmount(() => {
     :data-reduced-motion="reduced ? 'true' : 'false'"
     :data-respect-reduced="props.respectReducedMotion ? 'true' : 'false'"
     :data-marquee-ready="measured ? 'true' : 'false'"
+    :data-animated="props.animated ? 'true' : 'false'"
+    :data-lines="props.lines"
     :title="overflowing ? props.text : undefined"
     @pointerenter="onPointerEnter"
     @pointerleave="onPointerLeave"
@@ -383,6 +393,31 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: top;
+}
+
+/* 不动模式：课表文字改为两行换行显示，不再启动滚动动画 */
+.scrolling-text.is-multiline {
+  white-space: normal;
+  text-overflow: clip;
+}
+
+.scrolling-text.is-multiline .marquee-track {
+  display: block;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.scrolling-text.is-multiline .marquee-copy {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--marquee-lines, 2);
+  line-clamp: var(--marquee-lines, 2);
+  white-space: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+  max-width: 100%;
   vertical-align: top;
 }
 

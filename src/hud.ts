@@ -37,6 +37,8 @@ export interface HudStatus {
   accent: string;
   /** 悬浮提醒开关是否保存为开启。 */
   reminderEnabled: boolean;
+  /** 开机后自动启动后台胶囊/课前提醒服务（不打开 App 界面）；默认开启。 */
+  autoStartEnabled: boolean;
 	/** 全局通知震动开关（默认关闭）：更新摘要、课程胶囊/悬浮提醒均受控。 */
 	notificationVibrationEnabled: boolean;
   /**
@@ -170,6 +172,7 @@ export interface OverlayPlugin {
   setIslandEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
   setIslandMode(options: { mode: 'system' | 'custom' }): Promise<Partial<HudStatus>>;
 setReminderEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
+  setAutoStartEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
   setNotificationVibrationEnabled(options: { enabled: boolean }): Promise<Partial<HudStatus>>;
   setIslandStyle(options: { style: IslandStyleId }): Promise<Partial<HudStatus>>;
   setAccent(options: { color: string }): Promise<Partial<HudStatus>>;
@@ -200,12 +203,13 @@ export function createDefaultHudStatus(): HudStatus {
 	islandStyle: 'classic',
 	accent: '#4F8CFF',
 	reminderEnabled: false,
+	autoStartEnabled: true,
 	notificationVibrationEnabled: false,
 	oem: 'other',
     suggestCustomCapsule: false,
     prompted: false,
     needsOverlayPermission: false,
-    leadMinutes: 10,
+    leadMinutes: 30,
     serviceRunning: false,
     islandVisible: false,
     nextTriggerAt: 0,
@@ -270,6 +274,8 @@ export function normalizeHudStatus(
     islandStyle,
     accent: toText(raw.accent, base.accent),
     reminderEnabled,
+	// 缺省按开启处理：保持旧版本开机自动恢复后台服务的既有行为
+	autoStartEnabled: raw.autoStartEnabled !== false,
 	// 缺省/旧版原生未返回该字段时按「默认关闭」处理（与原生默认值一致）
 	notificationVibrationEnabled: raw.notificationVibrationEnabled === true,
 	oem: toOem(raw.oem),
@@ -469,6 +475,23 @@ export async function setReminderEnabled(enabled: boolean): Promise<HudStatus> {
     return normalizeHudStatus({ ...raw, platform: 'android' }, 'android');
   } catch {
     return normalizeHudStatus({ platform: 'android', reminderEnabled: value }, 'android');
+  }
+}
+
+/**
+ * 保存「开机自启动」开关：只启动后台胶囊/课前提醒服务，不打开 App 界面。
+ * 关闭后开机不主动拉起服务，但仍保留按课程时间触发的后台定时。
+ */
+export async function setHudAutoStartEnabled(enabled: boolean): Promise<HudStatus> {
+  const value = !!enabled;
+  if (!isAndroidPlatform()) {
+    return { ...createDefaultHudStatus(), autoStartEnabled: value };
+  }
+  try {
+    const raw = await Hud.setAutoStartEnabled({ enabled: value });
+    return normalizeHudStatus({ ...raw, platform: 'android' }, 'android');
+  } catch {
+    return normalizeHudStatus({ platform: 'android', autoStartEnabled: value }, 'android');
   }
 }
 

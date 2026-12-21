@@ -15,6 +15,7 @@ import type { EffectSettings } from './motion';
 
 const STORAGE_KEY = 'classup.courses.v1';
 const SETTINGS_KEY = 'classup.settings.v1';
+const COURSE_TEXT_DEFAULT_OFF_MIGRATION_KEY = 'classup.settings.courseTextDefaultOff.v1';
 const WALLPAPER_KEY = 'classup.wallpaper.v1';
 const SPLASH_KEY = 'classup.splash.v1';
 const MAX_WALLPAPER_LENGTH = 3_000_000;
@@ -113,6 +114,17 @@ export function saveCourses(courses: Course[]): boolean {
 }
 
 export function loadSettings(): AppSettings {
+  // 1.5.1 起「课表文字滚动」默认关闭：老版本可能已保存 true，首次升级时强制改回
+  // false；之后用户仍可在设置里手动开启并正常持久化。
+  let forceCourseTextOff = false;
+  try {
+    forceCourseTextOff = localStorage.getItem(COURSE_TEXT_DEFAULT_OFF_MIGRATION_KEY) !== '1';
+    if (forceCourseTextOff) {
+      localStorage.setItem(COURSE_TEXT_DEFAULT_OFF_MIGRATION_KEY, '1');
+    }
+  } catch {
+    forceCourseTextOff = false;
+  }
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw === null) return {};
@@ -178,6 +190,9 @@ export function loadSettings(): AppSettings {
     }
     if (typeof source.effects === 'object' && source.effects !== null) {
       settings.effects = normalizeEffects(source.effects);
+      if (forceCourseTextOff) {
+        settings.effects.courseText = false;
+      }
     }
     return settings;
   } catch {

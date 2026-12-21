@@ -41,13 +41,12 @@ import java.util.TimeZone;
  * 为什么不把这些逻辑拆成更多文件：本次交付的写入范围被限制为三个 Java 文件，
  * 因此纯模型以静态内部类形式内联在此，测试用 {@code com.classup.app.OverlayScheduler$Timeline} 访问。</p>
  *
- * <p><b>为什么不用精确闹钟：</b>需求明确「不要额外申请精确闹钟权限」。{@code SCHEDULE_EXACT_ALARM}
- * 在 Android 12+ 需要用户在系统设置里单独授权，而悬浮提醒/胶囊属于「辅助展示」而非闹钟类应用，
- * 申请精确权限的收益（提前几十秒显示）与用户授权成本、以及应用商店对精确闹钟用途的审查都不划算。
- * 因此统一使用 {@link AlarmManager#setAndAllowWhileIdle}（Doze 下允许在维护窗口触发的非精确闹钟）：
- * 触发时间可能被系统推迟几分钟，课程边界/课前提醒最多晚几分钟出现，但不会丢。
- * 真正需要「分钟级准」的文案（剩余分钟、倒计时）由 {@link OverlayService} 在显示期间的
- * 主线程 Handler 每分钟 tick 完成，不依赖闹钟精度。</p>
+ * <p><b>提醒准时性：</b>课前 30 分钟提醒对时间敏感，优先使用
+ * {@link AlarmManager#setExactAndAllowWhileIdle}；只有系统未允许「精确闹钟」时，
+ * 才降级为 {@link AlarmManager#setAndAllowWhileIdle}（触发可能晚几分钟，但不会丢）。
+ * 仅使用精确调度，不设置闹钟铃声/通知样式；提醒仍走 {@link OverlayService} 的普通
+ * 悬浮卡片与通知渠道，不会像系统闹钟那样响铃。真正需要「分钟级准」的文案（剩余分钟、
+ * 倒计时）由 {@link OverlayService} 在显示期间的主线程 Handler 每分钟 tick 完成。</p>
  *
  * <p><b>为什么用 getForegroundService 而不是自定义 BroadcastReceiver 触发：</b>
  * 闹钟直接拉起前台服务，省掉一个「接收器 → startForegroundService」的中间环节，
@@ -102,6 +101,8 @@ final class OverlayScheduler {
 	static final String KEY_ACCENT = "accent";
 	static final String DEFAULT_ACCENT = "#4F8CFF";
     static final String KEY_REMINDER_ENABLED = "reminder_enabled";
+    /** 开机后自动恢复后台胶囊/课前提醒服务（不打开 App 界面）；默认开启。 */
+    static final String KEY_AUTO_START_ENABLED = "auto_start_enabled";
     /** 首次使用询问是否已经弹过（首次询问只弹一次）。 */
     static final String KEY_PROMPTED = "prompted";
     /** 课前提前量（分钟）：胶囊「课前 N 分钟」出现与原生课前提醒共用。 */
@@ -112,7 +113,7 @@ final class OverlayScheduler {
     static final String KEY_REMINDED_KEYS = "reminded_keys";
 
     /** 默认课前提前量：10 分钟（与前端默认文案一致）。 */
-    static final int DEFAULT_LEAD_MINUTES = 10;
+    static final int DEFAULT_LEAD_MINUTES = 30;
     static final int MIN_LEAD_MINUTES = 0;
     static final int MAX_LEAD_MINUTES = 60;
 
@@ -167,6 +168,17 @@ final class OverlayScheduler {
 
     static boolean isReminderEnabled(Context context) {
         return prefs(context).getBoolean(KEY_REMINDER_ENABLED, false);
+    }
+
+    static boolean isAutoStartEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_AUTO_START_ENABLED, true);
+    }
+
+    static void setAutoStartEnabled(Context context, boolean enabled) {
+        if (context == null) {
+            return;
+        }
+        prefs(context).edit().putBoolean(KEY_AUTO_START_ENABLED, enabled).apply();
     }
 
     /**
@@ -486,8 +498,29 @@ static void setAccent(Context context, String color) {
         );
         PendingIntent pendingIntent = buildAlarmIntent(context);
         try {
-            // setAndAllowWhileIdle：非精确闹钟，Doze 下允许在维护窗口触发；不需要任何精确闹钟权限。
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent);
+            // 课前提醒优先使用精确调度；未允许「精确闹钟」时回退到非精确，避免提醒丢失。
+            if (WidgetRefreshScheduler.canScheduleExactAlarms(context)) {
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAt,
+                        pendingIntent
+                    );
+                } catch (SecurityException ignored) {
+                    // 授权在检查后被撤销：退回普通后台定时，不崩溃、不丢提醒。
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAt,
+                        pendingIntent
+                    );
+                }
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    pendingIntent
+                );
+            }
             record(context, triggerAt);
         } catch (Exception error) {
             // 权限被撤销 / OEM 限制 / 系统服务不可用：记录为「未排程」，下一次入口会继续尝试。
@@ -596,6 +629,7 @@ static void setAccent(Context context, String color) {
         result.put("overlayAllowed", overlayAllowed);
         result.put("islandEnabled", islandEnabled);
 	result.put("reminderEnabled", reminderEnabled);
+	result.put("autoStartEnabled", isAutoStartEnabled(context));
 	result.put("notificationVibrationEnabled", NotificationVibration.isEnabled(context));
 	result.put("islandMode", islandMode(context));
 	result.put("islandStyle", islandStyle(context));
@@ -867,6 +901,14 @@ static void setAccent(Context context, String color) {
                 }
                 // 先重排下一次心跳，避免后续异常断链。
                 scheduleNext(context);
+                // 开机/覆盖安装：关闭「开机自启动」时只保留闹钟，不主动拉起服务。
+                if (
+                    (Intent.ACTION_BOOT_COMPLETED.equals(action) ||
+                        Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) &&
+                    !isAutoStartEnabled(context)
+                ) {
+                    return;
+                }
                 if (canRunOverlay(context)) {
                     // 持有 SYSTEM_ALERT_WINDOW：可合法在后台拉起前台服务渲染悬浮窗/提醒卡片。
                     boolean started = OverlayService.startSafely(context);

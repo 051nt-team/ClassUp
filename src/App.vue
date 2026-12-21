@@ -114,6 +114,7 @@ import {
 	requestOverlayPermission,
 	setHudIslandMode,
 	setHudIslandStyle,
+	setHudAutoStartEnabled,
 	setHudNotificationVibrationEnabled,
 	setHudAccent,
   setIslandEnabled,
@@ -174,6 +175,8 @@ const repoLinkTarget = isAndroidApp ? undefined : '_blank';
 const contributors = [
   { name: 'Tookiiiii', url: 'https://github.com/Tookiiiii' },
   { name: 'LHM1024', url: 'https://github.com/LHM1024' },
+  { name: 'ruosha', url: 'https://github.com/ruosha' },
+  { name: 'HanafudaStore', url: 'https://github.com/HanafudaStore' },
 ];
 async function openContributor(url: string) {
   try {
@@ -259,6 +262,7 @@ const effectClasses = computed(() => ({
   'fx-press': fx.value.press,
   'fx-now-line': fx.value.nowLine,
   'fx-empty-states': fx.value.emptyStates,
+  'fx-course-text': fx.value.courseText,
   'fx-success': fx.value.success,
   'fx-haptics': fx.value.haptics,
 }));
@@ -2323,13 +2327,37 @@ async function toggleHudReminder() {
     const status = await setReminderEnabled(next);
     hudStatus.value = status;
     if (next) {
-      showToast(!status.overlayAllowed ? '已开启；权限可在下方权限设置一键开启' : '已开启');
+      const exactAlarm = widgetRefreshStatus.value?.exactAlarmAllowed;
+      showToast(
+        !status.overlayAllowed
+          ? '已开启；权限可在下方权限设置一键开启'
+          : exactAlarm === false
+            ? '已开启；允许「精确闹钟」后提醒更准时'
+            : '已开启',
+      );
     } else {
       showToast('已关闭');
     }
   } catch (err) {
     hudError.value = errorText(err) || '切换悬浮提醒失败';
     logDiagnostics('hud', 'error', hudError.value, { code: 'hud-reminder-toggle-failed' });
+  } finally {
+    hudBusy.value = false;
+  }
+}
+
+async function toggleHudAutoStart() {
+  if (hudBusy.value) return;
+  hudBusy.value = true;
+  hudError.value = '';
+  try {
+    const next = !hudStatus.value.autoStartEnabled;
+    const status = await setHudAutoStartEnabled(next);
+    hudStatus.value = status;
+    showToast(next ? '已开启开机自启动' : '已关闭开机自启动');
+  } catch (err) {
+    hudError.value = errorText(err) || '切换开机自启动失败';
+    logDiagnostics('hud', 'error', hudError.value, { code: 'hud-auto-start-toggle-failed' });
   } finally {
     hudBusy.value = false;
   }
@@ -3654,8 +3682,9 @@ async function addWidgetShortcut() {
   }
   widgetPinBusy.value = true;
   try {
-    const synced = await syncScheduleWidget();
     if (isIosApp) {
+      showToast('正在同步小组件数据…');
+      const synced = await syncScheduleWidget();
       showToast(
         synced
           ? '课表已同步；请长按主屏幕空白处 → 编辑 → 添加小组件 → ClassUp。'
@@ -3663,16 +3692,39 @@ async function addWidgetShortcut() {
       );
       return;
     }
-    const result = await requestPinScheduleWidget();
+    // 先给即时反馈；同步课表数据不再挡住系统确认框（部分 vivo 上同步/桥接异常时
+    // 原实现会一直卡在 await，用户看不到任何弹窗或提示）。
+    showToast('正在请求添加桌面小组件…');
+    void syncScheduleWidget();
+    const result = await Promise.race([
+      requestPinScheduleWidget(),
+      new Promise<{ supported: boolean; requested: boolean; homeOpened?: boolean }>((resolve) => {
+        window.setTimeout(
+          () => resolve({ supported: true, requested: false, homeOpened: false }),
+          5000,
+        );
+      }),
+    ]);
+    const isVivo = hudStatus.value.oem === 'vivo';
+    const vivoLike = isVivo || !!result.homeOpened;
+    const manualHint = vivoLike
+      ? '请长按桌面空白处 → 原子组件 → ClassUp 今日课程'
+      : '请长按桌面空白处 → 小组件 → 选择 ClassUp 今日课程';
     if (!result.supported) {
-      showToast('当前桌面不支持一键添加，请长按桌面 → 小组件 → 选择 ClassUp 今日课程');
+      showToast(`当前桌面不支持一键添加，${manualHint}`);
     } else if (result.requested) {
-      showToast('已打开系统确认框，按提示把小组件添加到桌面');
+      showToast(
+        vivoLike
+          ? result.homeOpened
+            ? `已请求添加并返回桌面；若未弹出确认框，${manualHint}`
+            : `已请求添加；若桌面没有弹出确认框，${manualHint}`
+          : '已打开系统确认框，按提示把小组件添加到桌面',
+      );
     } else {
-      showToast('未能打开添加确认框，请长按桌面 → 小组件手动添加');
+      showToast(`未能打开添加确认框，${manualHint}`);
     }
   } catch {
-    showToast('打开小组件添加失败，请长按桌面 → 小组件手动添加');
+    showToast('打开小组件添加失败，请长按桌面空白处 → 小组件/原子组件 → 选择 ClassUp 今日课程');
   } finally {
     widgetPinBusy.value = false;
   }
@@ -3979,6 +4031,8 @@ onBeforeUnmount(() => {
                   :text="nextCourseInfo.course.name"
                   :delay="200"
                   :speed="16"
+                  :animated="fx.courseText"
+                  :lines="fx.courseText ? 1 : 2"
                 />
               </div>
               <ScrollingText
@@ -3987,6 +4041,7 @@ onBeforeUnmount(() => {
                 :text="nextCourseMetaText"
                 :delay="200"
                 :speed="16"
+                :animated="fx.courseText"
               />
             </div>
           </div>
@@ -4131,13 +4186,21 @@ onBeforeUnmount(() => {
             class="course-sticker"
             :title="`${courseStickerLabel(course)}课程`"
           >{{ courseStickerLabel(course) }}</span>
-            <ScrollingText tag="strong" :text="course.name" :delay="200 + index * 50" :speed="14" />
+            <ScrollingText
+              tag="strong"
+              :text="course.name"
+              :delay="200 + index * 50"
+              :speed="14"
+              :animated="fx.courseText"
+              :lines="fx.courseText ? 1 : 2"
+            />
             <ScrollingText
               v-if="course.room"
               tag="span"
               :text="`@${course.room}`"
               :delay="200 + index * 50"
               :speed="14"
+              :animated="fx.courseText"
             />
             <ScrollingText
               v-if="course.teacher && !isCompactCourse(course)"
@@ -4145,6 +4208,7 @@ onBeforeUnmount(() => {
               :text="course.teacher"
               :delay="200 + index * 50"
               :speed="14"
+              :animated="fx.courseText"
             />
             <ScrollingText
               v-if="courseStatusLabel(course)"
@@ -4153,6 +4217,7 @@ onBeforeUnmount(() => {
               :text="courseStatusLabel(course)"
               :delay="200 + index * 50"
               :speed="14"
+              :animated="fx.courseText"
             />
         </button>
         <div
@@ -4259,13 +4324,21 @@ onBeforeUnmount(() => {
                   class="course-sticker"
                   :title="`${courseStickerLabel(course)}课程`"
                 >{{ courseStickerLabel(course) }}</span>
-            <ScrollingText tag="strong" :text="course.name" :delay="200 + index * 60" :speed="16" />
+            <ScrollingText
+              tag="strong"
+              :text="course.name"
+              :delay="200 + index * 60"
+              :speed="16"
+              :animated="fx.courseText"
+              :lines="fx.courseText ? 1 : 2"
+            />
             <ScrollingText
               v-if="course.room"
               tag="span"
               :text="`@${course.room}`"
               :delay="200 + index * 60"
               :speed="16"
+              :animated="fx.courseText"
             />
             <ScrollingText
               v-if="course.teacher"
@@ -4273,6 +4346,7 @@ onBeforeUnmount(() => {
               :text="course.teacher"
               :delay="200 + index * 60"
               :speed="16"
+              :animated="fx.courseText"
             />
                 <span v-if="courseStatusLabel(course)" class="course-state">
                   {{ courseStatusLabel(course) }}
@@ -4998,7 +5072,7 @@ onBeforeUnmount(() => {
 		</summary>
 		<div class="effects-body">
 			<p class="hint">
-				每个开关独立生效并保存在本机；关闭后恢复原本的静态与交互行为。默认全部开启。
+				每个开关独立生效并保存在本机；关闭后恢复原本的静态与交互行为。除「课表文字滚动」默认关闭外，其余默认开启。
 			</p>
 			<div class="effects-bulk">
 				<button
@@ -5213,6 +5287,28 @@ onBeforeUnmount(() => {
               <span class="switch-knob" />
             </button>
           </div>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <strong>开机自启动</strong>
+              <p class="hint">
+                开机后自动启动后台胶囊/课前提醒服务，不打开 App 界面；关闭后仍会按课程时间提醒。
+                部分机型需在系统设置 → 应用 → ClassUp → 自启动/后台运行中允许。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              :class="{ on: hudStatus.autoStartEnabled }"
+              :aria-checked="hudStatus.autoStartEnabled"
+              :disabled="hudBusy"
+              aria-label="开机自启动"
+              data-testid="auto-start-switch"
+              @click="toggleHudAutoStart"
+            >
+              <span class="switch-knob" />
+            </button>
+          </div>
 			<div class="setting-row">
 				<div class="setting-copy">
 					<strong>通知震动</strong>
@@ -5256,6 +5352,17 @@ onBeforeUnmount(() => {
 			·
 			服务{{ hudStatus.serviceRunning ? '运行中' : '未运行' }}
 			· 通知震动{{ hudStatus.notificationVibrationEnabled ? '开' : '关' }}
+            <template v-if="widgetRefreshStatus">
+              · 精确提醒{{ widgetRefreshStatus.exactAlarmAllowed ? '已允许' : '未允许' }}
+            </template>
+          </p>
+          <p
+            v-if="widgetRefreshStatus && !widgetRefreshStatus.exactAlarmAllowed"
+            class="hint"
+            data-testid="hud-exact-alarm-hint"
+          >
+            未允许「精确闹钟」时，课前 30 分钟提醒可能延迟几分钟；可在下方
+            权限设置 → 精确闹钟 开启。提醒只显示普通卡片/通知，不响闹钟铃声。
           </p>
           <p
             v-if="

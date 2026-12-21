@@ -7,7 +7,11 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.view.ContextThemeWrapper;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.RemoteViews;
 import java.util.TimeZone;
 
@@ -224,5 +228,41 @@ public class ScheduleWidgetProvider extends AppWidgetProvider {
         );
         views.setOnClickPendingIntent(R.id.widget_root, pendingIntent);
         return views;
+    }
+
+    /**
+     * 生成小组件预览图，供 {@link AppWidgetManager#requestPinAppWidget} 的
+     * {@code EXTRA_APPWIDGET_PREVIEW} 使用。部分厂商桌面不会用 XML 的 previewLayout，
+     * 或缺少预览时直接不弹确认框；生成失败时返回 null，不影响主流程。
+     */
+    static Bitmap buildPreviewBitmap(Context context) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String payload = prefs.getString(KEY_PAYLOAD, "{}");
+            int legacyProgress = prefs.getInt(KEY_PROGRESS, 0);
+            RemoteViews views = buildViews(context, payload, legacyProgress, System.currentTimeMillis());
+            Context themed = new ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault);
+            View view = views.apply(themed, new FrameLayout(themed));
+            if (view == null) {
+                return null;
+            }
+            float density = context.getResources().getDisplayMetrics().density;
+            int width = Math.max(1, Math.round(250 * density));
+            int height = Math.max(1, Math.round(110 * density));
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+            );
+            view.layout(0, 0, width, height);
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            view.draw(canvas);
+            return bitmap;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }

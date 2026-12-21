@@ -1,6 +1,6 @@
 # ClassUp 1.5.0 发布指南（versionCode 10）
 
-> 2026-12-20 **最终构建 15:10:36（调试）/ 15:13:17（未签名）**（`ClassUp-v1.5.0-debug.apk` / `ClassUp-v1.5.0-unsigned.apk`；`aapt` 1.5.0/10；APK 内 assets `index-CVo5pc6P.js` / `index-CkkirgHZ.css`）。本版为当前版本；更早指南见归档。
+> 2026-12-21 **最终构建 08:57:57（调试）/ 08:58:24（未签名）**（`ClassUp-v1.5.0-debug.apk` / `ClassUp-v1.5.0-unsigned.apk`；`aapt` 1.5.0/10；APK 内 assets `index-BBehTLoL.js` / `index-CaBCE3km.css`）。本版为当前版本；更早指南见归档。
 
 ## 0. 更新内容放在哪里
 
@@ -12,6 +12,13 @@
 - 后续新版本：在 `src/changelog.ts` 增加对应版本条目并在 Release 正文粘贴同一份文字。
 
 `GUIDE_VERSION` 仍为 1.5.0（本次不强制重看完整使用指导，指导文字已同步更新）；「本版更新内容」负责展示本次变化。
+
+本版另增「开机自启动」选项（默认开启）：开机后只启动后台胶囊/课前提醒服务，不打开 App 界面；关闭后仍按课程时间提醒。
+
+「动效」新增「课表文字滚动」开关：关闭后课表文字静止、课名最多两行。感谢贡献者 ruosha、HanafudaStore。
+
+小组件一键添加增加兼容：点击先即时反馈、不阻塞同步；请求携带预览图；部分 vivo/iQOO 桌面不弹确认框时自动回桌面并给出手动添加路径。
+
 
 ## 1. 耗电行为控制
 
@@ -67,7 +74,7 @@
 
 ## 6. 验收
 
-模拟器（`emulator-5554`，Google/Android 17/API 37；最终构建 15:10/15:13）：
+模拟器（`emulator-5554`，Google/Android 17/API 37；最终构建 08:57/08:58）：
 
 | 脚本 | 结果 | 日志 |
 |---|---|---|
@@ -79,8 +86,12 @@
 | `v144-realtime-guide-test.mjs` | **57/57** | `v144-realtime-guide-test-final2.log` |
 | `v144-regression-test.mjs` | **46/46** | `v144-regression-test-final2.log` |
 | `v146-scroll-pause-start-test.mjs` | **14/14** | `v146-scroll-pause-start-test-final2.log` |
-| `final-android-test.mjs`（Android WebView） | **10/10** | `final-android-test.log` |
-| `final-features-browser-test.mjs`（Chrome） | **11/11** | `final-features-browser-test.log` |
+| `final-android-test.mjs`（Android WebView） | **9 通过 / 1 跳过**（当前无已结束课程，置灰用例跳过） | `final-android-test.log` |
+| `widget-fallback-test.mjs`（一键添加兼容） | **5/5** | `widget-fallback-test.log` |
+| `reminder-precision-android-test.mjs`（课前 30 分钟提醒精度） | **6/6** | `reminder-precision-android-test.log` |
+| `hud-exact-hint-test.mjs`（精确闹钟提示） | **2/2** | `hud-exact-hint-test.log` |
+| `autostart-ui-test.mjs`（开机自启动开关） | **6/6** | `autostart-ui-test.log` |
+| `final-features-browser-test.mjs`（Chrome） | **12/12**（含课表文字不动/两行与贡献者） | `final-features-browser-test.log` |
 | `update-ignore-browser-test.mjs`（Chrome） | **5/5** | `update-ignore-browser-test.log` |
 
 - 真机：OnePlus PLR110 在线，但为避免覆盖/打断用户正在使用的数据，本轮未安装、未做破坏性真机测试；1.5.0 以模拟器验收为主，**未做 1.5.0 真机验收**。
@@ -90,6 +101,7 @@
 ## 7. 已知限制
 
 - 学习通只同步作业；本次不包含真实账号验收；低层 parser 考试函数保留但无调用。
+- 课前 30 分钟提醒优先使用精确调度；未允许「精确闹钟」时会降级为普通后台定时，触发可能延迟几分钟。提醒为普通悬浮卡片/通知，不响闹钟铃声。
 - 胶囊样式仅自定义悬浮胶囊；系统胶囊由系统/厂商渲染；旧方形圆角兜底已删除。
 - `GUIDE_VERSION` 仍 1.5.0，升级不会强制重看完整使用指导；更新内容通过「发现新版本」/「本版更新内容」展示。
 - 未认证 GitHub API 仍可能限流；1.5.0 的 Atom/原生兜底继续可用；更新内容仅已知版本在本机展示。
@@ -121,4 +133,4 @@ ClassUp v1.5.0（versionCode 10）
 
 ## 贡献者
 
-感谢以下重要贡献者（排名不分先后）：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)。
+感谢以下重要贡献者（排名不分先后）：[Tookiiiii](https://github.com/Tookiiiii)、[LHM1024](https://github.com/LHM1024)、[ruosha](https://github.com/ruosha)、[HanafudaStore](https://github.com/HanafudaStore)。

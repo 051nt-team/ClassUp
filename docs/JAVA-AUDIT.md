@@ -1,6 +1,6 @@
 # Android 原生代码审计说明
 
-配合 `android/app/src/main/java/com/classup/app/` 源码注释，说明职责、线程/安全边界与取舍；功能或安全边界变化时同步更新。当前基线：1.5.0（minSdk 26 / targetSdk 37 / compileSdk 37；AGP 9.5.3 / Gradle 9.9.4）。当前发布/验证权威见 [RELEASE-1.5.0.md](RELEASE-1.5.0.md)；HUD=实时胶囊/悬浮提醒。沿革：1.3 Widget*/Chaoxing*；1.4 Overlay*/UpdateNotify*/MainActivity 扩展；1.4.2 统一投递、诊断与第二版 UI 改版（高精度/实时引导、去自定义建议、课程滚动——前端为主，原生仅 `OverlayService` 去停止动作）；1.5.0 WorkshopPlugin/NotificationVibration/Apple 药丸胶囊；1.5.0 学习通仅作业、胶囊兜底去旧圆角；1.1.1 OpenExternalPlugin。`docs/CUSTOM-CAPSULE-REDESIGN.md` **仅方案未实现**，不参与构建。
+配合 `android/app/src/main/java/com/classup/app/` 源码注释，说明职责、线程/安全边界与取舍；功能或安全边界变化时同步更新。当前基线：1.5.1（minSdk 26 / targetSdk 37 / compileSdk 37；AGP 9.5.3 / Gradle 9.9.4）。当前发布/验证权威见 [RELEASE-1.5.1.md](RELEASE-1.5.1.md)；HUD=实时胶囊/悬浮提醒。沿革：1.3 Widget*/Chaoxing*；1.4 Overlay*/UpdateNotify*/MainActivity 扩展；1.4.2 统一投递、诊断与第二版 UI 改版（高精度/实时引导、去自定义建议、课程滚动——前端为主，原生仅 `OverlayService` 去停止动作）；1.5.0 WorkshopPlugin/NotificationVibration/Apple 药丸胶囊；1.5.0 学习通仅作业、胶囊兜底去旧圆角；1.1.1 OpenExternalPlugin。`docs/CUSTOM-CAPSULE-REDESIGN.md` **仅方案未实现**，不参与构建。
 
 ## 文件职责
 
@@ -20,7 +20,7 @@
 | `ChaoxingSession.java` / `ChaoxingParser.java` | 学习通会话/Cookie 存储、课程/作业 HTML 解析（考试解析辅助函数保留但未调用）；1.5.0 `looksLikeEmptyList` 扩展空态、新增 `looksLikeExamListPage`（1.5.0 未再调用） |
 | `OverlayPlugin.java` | 实时胶囊/悬浮开关、模式、授权跳转、课表同步、状态查询；1.5.0 新增 `setNotificationVibrationEnabled`/`setIslandStyle`/`setAccent`；`getStatus` 返回 `notificationVibrationEnabled`/`islandStyle`/`accent`；胶囊诊断仅保留胶囊相关状态 |
 | `OverlayService.java` | 前台服务：系统实时胶囊与自定义悬浮/课前卡片；1.5.0 自定义胶囊按三样式动态绘制；**1.5.0 兜底 drawable 改为 22dp 黑色药丸，`inflateIsland` 在 addView 前 `applyIslandStyle`，杜绝首帧旧方形圆角；常驻通知频道名改为「悬浮提醒与胶囊」**；HUD 通知/卡片/临时胶囊按全局通知震动开关补 300ms 原生震动（按状态签名避免每分钟倒计时重复震） |
-| `OverlayScheduler.java` | 时间模型、AlarmManager、模式/权限判定、OEM 归一与 `suggestCustomCapsule`、电池优化只读/设置跳转、`SystemReceiver`；1.5.0 增 `island_style`（classic/light/accent）与 `accent` 偏好、`notificationVibrationEnabled` 状态 |
+| `OverlayScheduler.java` | 时间模型、AlarmManager、模式/权限判定、OEM 归一与 `suggestCustomCapsule`、电池优化只读/设置跳转、`SystemReceiver`；1.5.0 增 `island_style`（classic/light/accent）与 `accent` 偏好、`notificationVibrationEnabled` 状态；课前 30 分钟提醒优先 `setExactAndAllowWhileIdle`，未允许精确闹钟时降级非精确；`auto_start_enabled` 控制开机/覆盖安装后是否主动拉起后台服务（默认 true） |
 | `UpdateNotifyPlugin.java` | 新版本后台检查的配置/状态/立即检查/通知设置桥 |
 | `UpdateNotifyScheduler.java` | GitHub Release 检查、摘要、通知、AlarmManager 排程、状态存储；1.5.0 API 403/429 时改用固定 Releases Atom 订阅兜底（无 APK 直链），更新渠道 `classup-updates-v2`（无振动渠道+原生震动），仍按 `Retry-After`/`X-RateLimit-Reset` 退避 |
 | `UpdateNotifyReceiver.java` | 后台检查广播/开机/改时间/覆盖安装接收器 |
