@@ -78,10 +78,11 @@ export interface ChaoxingPlugin {
 /** 原生插件桥（仅在 Capacitor 原生端可用；浏览器端调用会 Promise reject）。 */
 export const Chaoxing = registerPlugin<ChaoxingPlugin>('Chaoxing');
 
-/** 当前环境是否支持学习通同步（安卓原生端）。 */
+/** 当前环境是否支持学习通同步（Android/iOS 原生端）。 */
 export function isChaoxingSupported(): boolean {
   try {
-    return Capacitor.isNativePlatform();
+    const platform = Capacitor.getPlatform();
+    return platform === 'android' || platform === 'ios';
   } catch {
     return false;
   }
@@ -113,7 +114,7 @@ export function getChaoxingErrorInfo(err: unknown): ChaoxingErrorInfo {
   return { code, message: errorMessage(err) };
 }
 
-const UNSUPPORTED_MESSAGE = '学习通同步仅支持 ClassUp 安卓端，当前环境（浏览器预览）不可用。';
+const UNSUPPORTED_MESSAGE = '学习通同步目前仅支持 ClassUp 安卓和 iOS 端。';
 
 function unsupportedError(): Error & { code?: string } {
   const err = new Error(UNSUPPORTED_MESSAGE) as Error & { code?: string };
@@ -147,7 +148,7 @@ export async function chaoxingLogin(): Promise<ChaoxingStatusResult> {
   };
 }
 
-/** 退出登录：清空 CookieManager 与本机加密会话；JS 侧缓存由 learning.ts 清理。 */
+/** 退出登录：清空原生 WebView 学习通 Cookie；JS 侧缓存由 learning.ts 清理。 */
 export async function chaoxingLogout(): Promise<void> {
   if (!isChaoxingSupported()) return;
   await Chaoxing.logout();

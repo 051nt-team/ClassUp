@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import packageInfo from '../package.json';
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { isAndroidPlatform } from './platform';
 import { DAYS, PERIODS, SAMPLE_COURSES } from './sample';
 import type { Course } from './types';
 import {
@@ -165,9 +166,11 @@ interface JwxtImportPlugin {
 
 const JwxtImport = registerPlugin<JwxtImportPlugin>('JwxtImport');
 
-const isNativePlatform = Capacitor.isNativePlatform();
+const isAndroidApp = isAndroidPlatform();
+const isIosApp = Capacitor.getPlatform() === 'ios';
+const isNativeShareAvailable = Capacitor.isPluginAvailable('ShareTimetable');
 const repoUrl = 'https://github.com/051nt-team/ClassUp';
-const repoLinkTarget = isNativePlatform ? undefined : '_blank';
+const repoLinkTarget = isAndroidApp ? undefined : '_blank';
 const contributors = [
   { name: 'Tookiiiii', url: 'https://github.com/Tookiiiii' },
   { name: 'LHM1024', url: 'https://github.com/LHM1024' },
@@ -1561,8 +1564,8 @@ async function submitImport() {
     return;
   }
   importSemesterStart.value = normalizedStart;
-  if (!Capacitor.isNativePlatform()) {
-    importError.value = '导入课表需要在安卓 App 内使用';
+  if (!Capacitor.isPluginAvailable('JwxtImport')) {
+    importError.value = '当前平台暂不支持教务系统导入';
     return;
   }
   importLoading.value = true;
@@ -1699,7 +1702,7 @@ function guideSelector(target: SettingsGuideTarget): string {
 
 /** 引导目标当前是否仍然有效（目标按钮存在/状态仍需引导）；状态尚未读取时先保留。 */
 function isGuideTargetValid(target: SettingsGuideTarget): boolean {
-	if (!isNativePlatform) return false;
+	if (!isAndroidApp) return false;
 	if (target === 'precision') {
 		const status = widgetRefreshStatus.value;
 		if (!status) return false;
@@ -2005,7 +2008,7 @@ function scheduleHudPromptCheck(delay = 500) {
  */
 async function checkHudPrompt() {
   try {
-    if (!isNativePlatform) return;
+    if (!isAndroidApp) return;
     if (isStartupPromptBlocked()) return;
     await refreshHudStatus();
     // 已有更新弹窗时先不抢，等 closeUpdateModal 重新调度启动询问
@@ -2054,7 +2057,7 @@ function isStartupPromptBlocked(): boolean {
  * - 返回 true 表示本次弹出了询问（等待用户选择）；false 表示无需询问，可继续 flush 更新。
  */
 async function maybeShowPrecisionPrompt(): Promise<boolean> {
-  if (!isNativePlatform) return false;
+  if (!isAndroidApp) return false;
   if (isPrecisionPrompted()) return false;
 	if (isStartupPromptBlocked() || showUpdate.value) return false;
 	if (!widgetRefreshStatus.value) await refreshWidgetPrecisionStatus();
@@ -2076,7 +2079,7 @@ async function maybeShowPrecisionPrompt(): Promise<boolean> {
  * 返回 true 表示弹出了询问；false 表示无需询问，可继续 flush 更新。
  */
 async function maybeShowRealtimePrompt(): Promise<boolean> {
-  if (!isNativePlatform) return false;
+  if (!isAndroidApp) return false;
   if (isRealtimePrompted()) return false;
   if (isStartupPromptBlocked() || showUpdate.value) return false;
   const status = hudStatus.value;
@@ -2582,7 +2585,7 @@ async function toggleUpdateNotify() {
   updateNotifyBusy.value = true;
   updateNotifyError.value = '';
   try {
-    const currentEnabled = isNativePlatform
+    const currentEnabled = isAndroidApp
       ? updateNotifyStatus.value.enabled
       : (settings.value.updateNotifyEnabled ?? true);
     const next = !currentEnabled;
@@ -2759,7 +2762,7 @@ async function copyShareText() {
 }
 
 async function writeClipboard(text: string, fallbackSelector?: string): Promise<void> {
-	if (isNativePlatform) {
+	if (Capacitor.isPluginAvailable('Clipboard')) {
 		try {
 			await copyTextNative(text);
 			return;
@@ -3037,7 +3040,7 @@ async function runUpdateCheck(
 			// GitHub API 未认证限流（60 次/小时）时，原生 UpdateNotify 会改走 Releases Atom 订阅兜底；
 			// 这里调用原生 checkNow 作为 JS 检查失败的第二通道，避免用户只看到“请求过于频繁”。
 			const rateLimited = err instanceof UpdateRateLimitError;
-			if (!rateLimited || !isNativePlatform) throw err;
+			if (!rateLimited || !isAndroidPlatform()) throw err;
 			const native = await checkUpdateNotifyNow();
 			if (native.error || !native.version) throw err;
 			const version = native.version;
@@ -3419,7 +3422,7 @@ function toggleSplashEnabled() {
 }
 
 async function refreshWidgetPrecisionStatus() {
-  if (!isNativePlatform) return;
+  if (!isAndroidApp) return;
   try {
     const status = await getWidgetRefreshStatus();
     widgetRefreshStatus.value = status;
@@ -3616,13 +3619,14 @@ async function syncHudScheduleFromPayload(payload: WidgetPayload) {
 }
 
 async function syncScheduleWidget() {
-  if (!isNativePlatform) return;
+  if (!isAndroidApp && !isIosApp) return false;
   try {
     const { payload, progress } = buildTodayWidgetPayload();
     await pushScheduleWidget(payload, progress);
-    await syncHudScheduleFromPayload(payload);
+    if (isAndroidApp) await syncHudScheduleFromPayload(payload);
+    return true;
   } catch {
-    // 小组件同步失败不影响 App 主流程；下次刷新会重试
+    return false;
   }
 }
 
@@ -3631,7 +3635,7 @@ async function syncScheduleWidget() {
  * 覆盖诊断页注入的模拟课表。失败安全吞掉（下次小组件/课表刷新会重新同步）。
  */
 async function restoreHudSchedule(): Promise<void> {
-  if (!isNativePlatform) return;
+  if (!isAndroidApp) return;
   try {
     const { payload } = buildTodayWidgetPayload();
     await syncHudScheduleFromPayload(payload);
@@ -3644,13 +3648,21 @@ const widgetPinBusy = ref(false);
 
 async function addWidgetShortcut() {
   if (widgetPinBusy.value) return;
-  if (!isNativePlatform) {
+  if (!isAndroidApp && !isIosApp) {
     showToast('请在安卓 App 内添加桌面小组件');
     return;
   }
   widgetPinBusy.value = true;
   try {
-    await syncScheduleWidget();
+    const synced = await syncScheduleWidget();
+    if (isIosApp) {
+      showToast(
+        synced
+          ? '课表已同步；请长按主屏幕空白处 → 编辑 → 添加小组件 → ClassUp。'
+          : '小组件数据同步失败，请确认当前 IPA 已正确签名 App Groups 权限。',
+      );
+      return;
+    }
     const result = await requestPinScheduleWidget();
     if (!result.supported) {
       showToast('当前桌面不支持一键添加，请长按桌面 → 小组件 → 选择 ClassUp 今日课程');
@@ -4007,7 +4019,7 @@ onBeforeUnmount(() => {
             :disabled="widgetPinBusy"
             @click="addWidgetShortcut"
           >
-            {{ widgetPinBusy ? '正在打开添加确认…' : '＋ 添加桌面小组件' }}
+            {{ widgetPinBusy ? '正在同步小组件…' : isIosApp ? '＋ 添加 iOS 小组件' : '＋ 添加桌面小组件' }}
           </button>
           <button
             type="button"
@@ -4642,7 +4654,7 @@ onBeforeUnmount(() => {
                 <div class="buttons share-buttons share-qr-actions">
                   <span class="spacer" />
                   <button
-                    v-if="isNativePlatform"
+                    v-if="isNativeShareAvailable"
                     type="button"
                     class="btn small"
                     :disabled="shareQrBusy"
@@ -5105,7 +5117,7 @@ onBeforeUnmount(() => {
 </p>
         </section>
 
-			<section v-if="isNativePlatform" class="appearance-section" data-settings-section="hud">
+			<section v-if="isAndroidApp" class="appearance-section" data-settings-section="hud">
 				<h3>实时胶囊与悬浮提醒</h3>
           <div class="setting-row hud-mode-row">
             <div class="setting-copy">
@@ -5283,7 +5295,7 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-			<section v-if="isNativePlatform" class="appearance-section" data-settings-section="widget">
+			<section v-if="isAndroidApp" class="appearance-section" data-settings-section="widget">
 				<h3>桌面小组件</h3>
           <div class="setting-row widget-precision-row">
             <div class="setting-copy">
@@ -5341,7 +5353,7 @@ onBeforeUnmount(() => {
         </section>
 
         <section
-          v-if="isNativePlatform"
+          v-if="isAndroidApp"
           class="appearance-section"
           data-testid="permission-settings"
         >
@@ -5518,7 +5530,7 @@ onBeforeUnmount(() => {
                 联系作者
               </a>
             </div>
-            <div v-if="isNativePlatform" class="about-notify">
+            <div v-if="isAndroidApp" class="about-notify">
               <div class="setting-row">
                 <div class="setting-copy">
                   <strong>新版本摘要通知</strong>
@@ -5684,7 +5696,7 @@ onBeforeUnmount(() => {
 							class="workshop-card workshop-icon-card"
 							:class="{ active: workshopIcon === icon.id }"
 							:aria-pressed="workshopIcon === icon.id"
-							:disabled="workshopIconBusy || !isNativePlatform"
+							:disabled="workshopIconBusy || !isAndroidApp"
 							:data-testid="`workshop-icon-${icon.id}`"
 							@click="selectWorkshopIcon(icon.id)"
 						>
@@ -5694,7 +5706,7 @@ onBeforeUnmount(() => {
 							<span v-if="workshopIcon === icon.id" class="workshop-badge">当前</span>
 						</button>
 					</div>
-					<p v-if="!isNativePlatform" class="hint">桌面图标切换只在安卓 App 内可用。</p>
+					<p v-if="!isAndroidApp" class="hint">桌面图标切换只在安卓 App 内可用。</p>
 				</section>
 
 				<section class="appearance-section" data-testid="workshop-islands">
@@ -5710,7 +5722,7 @@ onBeforeUnmount(() => {
 							class="workshop-card workshop-island-card"
 							:class="{ active: hudStatus.islandStyle === style.id }"
 							:aria-pressed="hudStatus.islandStyle === style.id"
-							:disabled="workshopIslandBusy || hudBusy || !isNativePlatform"
+							:disabled="workshopIslandBusy || hudBusy || !isAndroidApp"
 							:data-testid="`workshop-island-${style.id}`"
 							@click="selectWorkshopIslandStyle(style.id)"
 						>

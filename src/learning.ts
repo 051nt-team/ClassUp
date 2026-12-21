@@ -656,7 +656,7 @@ export function parseLearningError(err: unknown, fallback = '操作失败，请�
     message = '网络连接失败，请检查网络后重试';
     code = 'NETWORK';
   }
-  if (!code && /unsupported_platform|仅支持 ClassUp 安卓端/i.test(message)) {
+  if (!code && /unsupported_platform|仅支持 ClassUp 安卓(?:和 iOS)?\s*端/i.test(message)) {
     code = 'UNSUPPORTED_PLATFORM';
   }
   const authExpired = code === 'AUTH_EXPIRED' || /登录已失效|登录状态失效|请重新登录学习通/.test(message);

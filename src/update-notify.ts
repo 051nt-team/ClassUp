@@ -1,5 +1,6 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { registerPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
+import { isAndroidPlatform } from './platform';
 
 /**
  * 新版本摘要推送（Android 原生后台检查）的 JS 封装。
@@ -207,7 +208,7 @@ export async function configureUpdateNotify(options: {
   ignoredVersion?: string;
 }): Promise<UpdateNotifyStatus> {
   const currentVersion = toText(options?.currentVersion);
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return {
       ...createDefaultUpdateNotifyStatus(),
       currentVersion,
@@ -247,7 +248,7 @@ export async function configureUpdateNotify(options: {
  * 非原生或原生调用失败时返回安全的默认值，不会 reject。
  */
 export async function getUpdateNotifyStatus(): Promise<UpdateNotifyStatus> {
-  if (!Capacitor.isNativePlatform()) return createDefaultUpdateNotifyStatus();
+  if (!isAndroidPlatform()) return createDefaultUpdateNotifyStatus();
   try {
     const raw = await UpdateNotify.getStatus();
     return normalizeUpdateNotifyStatus({ ...raw, platform: 'android' });
@@ -262,7 +263,7 @@ export async function getUpdateNotifyStatus(): Promise<UpdateNotifyStatus> {
  */
 export async function setUpdateNotifyEnabled(enabled: boolean): Promise<UpdateNotifyStatus> {
   const value = !!enabled;
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultUpdateNotifyStatus(), enabled: value };
   }
   try {
@@ -282,7 +283,7 @@ export async function setUpdateNotifyEnabled(enabled: boolean): Promise<UpdateNo
  * 失败不 reject，而是返回 `{ hasUpdate: false, error }`。
  */
 export async function checkUpdateNotifyNow(): Promise<UpdateNotifyCheckResult> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { hasUpdate: false, error: '当前环境不支持后台检查更新' };
   }
   try {
@@ -307,7 +308,7 @@ export async function checkUpdateNotifyNow(): Promise<UpdateNotifyCheckResult> {
  * 非原生平台返回 `{ opened: false, reason: 'unsupported' }`，不会 reject。
  */
 export async function openNotificationSettings(): Promise<OpenNotificationSettingsResult> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { opened: false, reason: 'unsupported' };
   }
   try {
@@ -324,7 +325,7 @@ export async function openNotificationSettings(): Promise<OpenNotificationSettin
 export async function addUpdateNotificationTapListener(
   listener: (status: UpdateNotifyStatus) => void,
 ): Promise<(() => void) | null> {
-  if (!Capacitor.isNativePlatform() || typeof UpdateNotify.addListener !== 'function') {
+  if (!isAndroidPlatform() || typeof UpdateNotify.addListener !== 'function') {
     return null;
   }
   try {

@@ -15,12 +15,15 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "sync": "npm run build && cap sync android",
+    "sync:ios": "npm run build && cap sync ios",
     "android": "npm run sync && cap open android",
+    "ios": "npm run sync:ios && cap open ios",
     "icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
     "@capacitor/local-notifications": "^9.0.0",
     "fflate": "^0.8.4",
     "qrcode": "^1.5.4",

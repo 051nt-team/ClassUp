@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { isAndroidPlatform } from './platform';
 
 /** 原生实际生效的刷新精度：exact = 精确闹钟，inexact = 低功耗非精确闹钟 */
 export type WidgetPrecisionMode = 'exact' | 'inexact';
@@ -152,17 +153,19 @@ export function normalizeWidgetRefreshStatus(
 }
 
 /**
- * 仅在安卓原生端写入小组件数据；浏览器预览直接跳过。
+ * 仅在 Android/iOS 原生端写入小组件数据；浏览器预览直接跳过。
  *
  * `payload` 由 `buildWidgetData` 生成，包含旧摘要字段 + 原生重算所需的
  * `date`（YYYY-MM-DD）与 `todayCourses`（今天全部课程原始起止分钟）。
- * 写入后原生会立即重算重绘并按当前精度安排下一次后台刷新。
+ * Android 写入后按用户设置安排后台刷新；iOS 写入 App Group 并请求 WidgetKit 重载，
+ * 后续刷新频率由系统调度。
  */
 export async function pushScheduleWidget(
   payload: unknown,
   progress: number,
 ): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
+  const platform = Capacitor.getPlatform();
+  if (platform !== 'android' && platform !== 'ios') return;
   await ScheduleWidget.updateSchedule({
     payload: JSON.stringify(payload),
     progress: Math.max(0, Math.min(100, Math.round(progress))),
@@ -174,7 +177,7 @@ export async function pushScheduleWidget(
  * 调用前应确保已通过 pushScheduleWidget 写入最新数据。
  */
 export async function requestPinScheduleWidget(): Promise<PinWidgetResult> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { supported: false, requested: false };
   }
   try {
@@ -193,7 +196,7 @@ export async function requestPinScheduleWidget(): Promise<PinWidgetResult> {
  * 浏览器/非安卓环境或原生调用失败时返回安全的默认值，不会 reject。
  */
 export async function getWidgetRefreshStatus(): Promise<WidgetRefreshStatus> {
-  if (!Capacitor.isNativePlatform()) return createDefaultWidgetRefreshStatus();
+  if (!isAndroidPlatform()) return createDefaultWidgetRefreshStatus();
   try {
     const raw = await ScheduleWidget.getWidgetRefreshStatus();
     return normalizeWidgetRefreshStatus({ ...raw, platform: 'android' });
@@ -217,7 +220,7 @@ export async function setWidgetPrecision(
   highPrecision: boolean,
 ): Promise<WidgetRefreshStatus> {
   const enabled = !!highPrecision;
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { ...createDefaultWidgetRefreshStatus(), highPrecision: enabled };
   }
   try {
@@ -241,7 +244,7 @@ export async function openExactAlarmSettings(): Promise<OpenExactAlarmSettingsRe
     needsExactAlarmPermission: false,
     reason: 'unsupported',
   };
-  if (!Capacitor.isNativePlatform()) return unsupported;
+  if (!isAndroidPlatform()) return unsupported;
   try {
     const raw = await ScheduleWidget.openExactAlarmSettings();
     const exactAlarmAllowed = !!raw?.exactAlarmAllowed;

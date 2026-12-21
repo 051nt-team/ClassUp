@@ -1,4 +1,5 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { registerPlugin } from '@capacitor/core';
+import { isAndroidPlatform } from './platform';
 import iconDefault from './assets/workshop/icon-default.png';
 import iconWorkshop from './assets/workshop/icon-workshop.png';
 
@@ -207,7 +208,7 @@ interface WorkshopPlugin {
 const Workshop = registerPlugin<WorkshopPlugin>('Workshop');
 
 export async function getWorkshopIcon(): Promise<WorkshopIconId> {
-  if (!Capacitor.isNativePlatform()) return 'default';
+  if (!isAndroidPlatform()) return 'default';
   try {
     const raw = await Workshop.getStatus();
     return raw?.icon === 'workshop' ? 'workshop' : 'default';
@@ -222,7 +223,7 @@ export async function setWorkshopIcon(icon: WorkshopIconId): Promise<{
   changed: boolean;
   native: boolean;
 }> {
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidPlatform()) {
     return { icon, changed: false, native: false };
   }
   const raw = await Workshop.setLauncherIcon({ icon });
