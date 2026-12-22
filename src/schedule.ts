@@ -1,7 +1,7 @@
 import { DAYS, PERIODS, PERIOD_ENDS } from './sample';
 import type { Course } from './types';
 import { isActiveInWeek } from './weeks';
-import { formatISODate, formatMonthDay } from './semester';
+import { addDays, formatISODate, formatMonthDay } from './semester';
 import { extractRoomNumber } from './room';
 
 export interface PeriodSlot {
@@ -240,7 +240,7 @@ export interface WidgetRawCourse {
 }
 
 /** 1.3 起 payload 结构版本；原生可据此做兼容判断 */
-export const WIDGET_PAYLOAD_SCHEMA_VERSION = 2;
+export const WIDGET_PAYLOAD_SCHEMA_VERSION = 3;
 
 export interface WidgetPayload {
   /** 旧字段：周几，例如“周四” */
@@ -270,6 +270,18 @@ export interface WidgetPayload {
   generatedAtEpochMs: number;
   /** 1.3 新增：今天全部课程（含已结束），按开始时间排序，供原生重算 */
   todayCourses: WidgetRawCourse[];
+  /** 1.5.2 新增：明天的全部课程；今天全部结束后立即预览，跨到明天后接管“今日” */
+  tomorrowCourses: WidgetRawCourse[];
+  /** 1.5.2 新增：明天本地日期（YYYY-MM-DD） */
+  tomorrowDate: string;
+  /** 1.5.2 新增：明天展示用短日期（MM/DD） */
+  tomorrowDateLabel: string;
+  /** 1.5.2 新增：明天周几 */
+  tomorrowWeekday: string;
+  /** 1.5.2 新增：明天周次文案 */
+  tomorrowWeekLabel: string;
+  /** 1.5.2 新增：明天没有课时的提示（空课/不在教学周） */
+  tomorrowEmptyText: string;
 }
 
 export interface WidgetBuildInput {
@@ -279,6 +291,10 @@ export interface WidgetBuildInput {
   weekLabel: string;
   todayWeekday: number;
   now: Date;
+  /** 明天所在实际周；不传时按当前周与是否周日推算（兼容直接调用方/旧测试） */
+  tomorrowWeek?: number | null;
+  /** 明天周次文案；不传时由 tomorrowWeek 生成 */
+  tomorrowWeekLabel?: string;
 }
 
 export interface WidgetBuildResult {
@@ -294,6 +310,8 @@ export interface WidgetBuildResult {
  * - `date`（YYYY-MM-DD）与 `dateLabel`（MM/DD）用于日期新鲜度判断与展示；
  * - `todayCourses` 包含今天全部课程（含已结束）的起止分钟，原生据此按当前本地时间重算
  *   状态前缀、剩余/已上/总节数、课程时长进度与空状态文案；
+ * - 1.5.2 起同时附加明天原始课程与日期/周次；今天课程全部结束后，原生立即显示明天课程，
+ *   跨到明天后直接接管今日，无需等待 App 再次打开；
  * - `courses`、`remainingCount`、`doneCount`、`totalCount`、`emptyText`、`progress`
  *   保持旧语义，旧原生或降级路径仍可正常显示。
  */
@@ -327,24 +345,40 @@ export function buildWidgetData(input: WidgetBuildInput): WidgetBuildResult {
   const doneCount = totalCount - remaining.length;
 
   const rawTodayCourses = todayCourses.map<WidgetRawCourse>((course) => {
-    const startMinutes = courseStartMinutes(course);
-    const endMinutes = courseEndMinutes(course);
-    const status: WidgetCourseStatus =
-      nowMinutes >= endMinutes
-        ? 'ended'
-        : nowMinutes >= startMinutes
-          ? 'ongoing'
-          : 'upcoming';
-    return {
-      name: course.name,
-      room: extractRoomNumber(course.room) || '教室待定',
-      time: courseTimeRange(course),
-      group: groupShortLabel(course.start),
-      startMinutes,
-      endMinutes,
-      status,
-    };
+    return rawWidgetCourse(course, nowMinutes);
   });
+
+  const tomorrow = addDays(now, 1);
+  const tomorrowWeekday = todayWeekday === 7 ? 1 : todayWeekday + 1;
+  const tomorrowWeek =
+    input.tomorrowWeek !== undefined
+      ? input.tomorrowWeek
+      : week === null
+        ? null
+        : todayWeekday === 7
+          ? week + 1
+          : week;
+  const tomorrowWeekLabel =
+    input.tomorrowWeekLabel ??
+    (tomorrowWeek === null ? '不在教学周' : `第 ${tomorrowWeek} 周`);
+  const tomorrowCourses =
+    tomorrowWeek === null
+      ? []
+      : courses
+          .filter(
+            (course) =>
+              course.day === tomorrowWeekday && isActiveInWeek(course.weeks, tomorrowWeek),
+          )
+          .sort(
+            (a, b) =>
+              a.start - b.start || a.name.localeCompare(b.name),
+          );
+  const rawTomorrowCourses = tomorrowCourses.map<WidgetRawCourse>((course) =>
+    rawWidgetCourse(course, 0, true),
+  );
+  let tomorrowEmptyText = '';
+  if (tomorrowWeek === null) tomorrowEmptyText = '明天不在教学周内';
+  else if (!tomorrowCourses.length) tomorrowEmptyText = '明天没有课';
 
   let emptyText = '';
   if (week === null) emptyText = '不在教学周内';
@@ -366,7 +400,38 @@ export function buildWidgetData(input: WidgetBuildInput): WidgetBuildResult {
       schemaVersion: WIDGET_PAYLOAD_SCHEMA_VERSION,
       generatedAtEpochMs: now.getTime(),
       todayCourses: rawTodayCourses,
+      tomorrowCourses: rawTomorrowCourses,
+      tomorrowDate: formatISODate(tomorrow),
+      tomorrowDateLabel: formatMonthDay(tomorrow),
+      tomorrowWeekday: DAYS[tomorrowWeekday - 1] ?? '',
+      tomorrowWeekLabel,
+      tomorrowEmptyText,
     },
     progress: getDayCourseProgress(todayCourses, now).percent,
+  };
+}
+
+/** 把课程转成原生重算所需的原始字段；status 仅为快照，原生会按当前时间重算。 */
+function rawWidgetCourse(
+  course: Course,
+  nowMinutes: number,
+  forceUpcoming = false,
+): WidgetRawCourse {
+  const startMinutes = courseStartMinutes(course);
+  const endMinutes = courseEndMinutes(course);
+  const status: WidgetCourseStatus =
+    forceUpcoming || nowMinutes < startMinutes
+      ? 'upcoming'
+      : nowMinutes >= endMinutes
+        ? 'ended'
+        : 'ongoing';
+  return {
+    name: course.name,
+    room: extractRoomNumber(course.room) || '教室待定',
+    time: courseTimeRange(course),
+    group: groupShortLabel(course.start),
+    startMinutes,
+    endMinutes,
+    status,
   };
 }

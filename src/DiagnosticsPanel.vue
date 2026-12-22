@@ -48,6 +48,7 @@ const emit = defineEmits<{
 
 const note = ref('');
 const subject = ref('');
+const rating = ref(0);
 const copied = ref(false);
 let copiedTimer: number | undefined;
 const error = ref('');
@@ -67,11 +68,13 @@ function currentInput(): {
   note: string;
   subject: string;
   includeLogs: boolean;
+  rating: number;
 } {
   return {
     note: note.value,
     subject: subject.value || (props.feedbackOnly ? '意见反馈' : ''),
     includeLogs: !props.feedbackOnly,
+    rating: rating.value,
   };
 }
 
@@ -86,6 +89,7 @@ watch(
     if (!open) return;
     note.value = props.initialNote;
     subject.value = props.initialSubject || (props.feedbackOnly ? '意见反馈' : '');
+    rating.value = 0;
     copied.value = false;
     error.value = '';
     revision.value += 1;
@@ -249,6 +253,23 @@ function clearAll(): void {
               <span v-if="!feedbackOnly" :class="count ? 'diag-count' : 'diag-count empty'">
                 本机 {{ count }} 条记录
               </span>
+            </div>
+
+            <div v-if="feedbackOnly" class="diag-rating">
+              <span class="diag-rating-label">给 ClassUp 打个分</span>
+              <div class="diag-stars" role="group" aria-label="星级评分">
+                <button
+                  v-for="n in 5"
+                  :key="n"
+                  type="button"
+                  class="diag-star"
+                  :class="{ active: n <= rating }"
+                  :aria-label="`${n} 星`"
+                  :aria-pressed="rating === n"
+                  @click="rating = n"
+                >★</button>
+              </div>
+              <span class="diag-rating-value">{{ rating ? `${rating} / 5` : '点击星星评分' }}</span>
             </div>
 
             <label class="diag-field">
@@ -439,6 +460,56 @@ function clearAll(): void {
   font-size: 11px;
   color: var(--muted, #7c8494);
   flex-wrap: wrap;
+}
+
+.diag-rating {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, #e6e9ef);
+  border-radius: 12px;
+  background: rgba(79, 140, 255, 0.04);
+}
+
+.diag-rating-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text, #1f2430);
+}
+
+.diag-stars {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.diag-star {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--line, #dfe3eb);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 120ms ease, color 120ms ease;
+}
+
+.diag-star.active {
+  color: #f5a623;
+}
+
+.diag-star:active {
+  transform: scale(0.9);
+}
+
+.diag-rating-value {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted, #7c8494);
 }
 
 .diag-count {

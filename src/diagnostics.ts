@@ -244,6 +244,8 @@ export interface FeedbackReportInput {
    * 用于「意见反馈」轻量面板，避免把本机日志带出。
    */
   includeLogs?: boolean;
+  /** 意见反馈的星级评分（0–5；0 表示未评分，不写入报告）。 */
+  rating?: number;
 }
 
 export interface FeedbackReport {
@@ -316,10 +318,12 @@ function buildCompactReport(
 ): string {
   const includeLogs = input.includeLogs !== false;
   const entries = includeLogs ? loadDiagnostics() : [];
+  const rating = Math.max(0, Math.min(5, Math.round(Number(input.rating) || 0)));
   const lines: string[] = [
     `环境：${environmentSummary()}`,
     `时间：${formatTime(Date.now())}`,
   ];
+  if (rating > 0) lines.push(`评分：${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}（${rating}/5）`);
   if (includeLogs) lines.push(`日志条数：${entries.length}`);
   if (input.note && input.note.trim()) {
     lines.push('', '补充说明：', redact(input.note, 600));
@@ -353,6 +357,7 @@ function buildCompactReport(
 export function buildFeedbackReport(input: FeedbackReportInput = {}): FeedbackReport {
   const includeLogs = input.includeLogs !== false;
   const entries = includeLogs ? loadDiagnostics() : [];
+  const rating = Math.max(0, Math.min(5, Math.round(Number(input.rating) || 0)));
   const subject = redact(input.subject || 'ClassUp 问题反馈', 80);
   const lines: string[] = [
     subject,
@@ -360,6 +365,7 @@ export function buildFeedbackReport(input: FeedbackReportInput = {}): FeedbackRe
     `环境：${environmentSummary()}`,
     `时间：${formatTime(Date.now())}`,
   ];
+  if (rating > 0) lines.push(`评分：${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}（${rating}/5）`);
   if (includeLogs) lines.push(`日志条数：${entries.length}`);
   if (input.note && input.note.trim()) {
     lines.push('', '补充说明：', redact(input.note, 1200));

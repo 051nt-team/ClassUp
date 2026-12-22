@@ -238,7 +238,7 @@ try {
         Assert-Match $pbx ([regex]::Escape($blueprintId) + ' /\* App \*/') 'App target ID does not match the shared scheme.'
         Assert-Match $pbx 'ClassUpWidget\.appex in Embed App Extensions' 'Widget embed phase is missing.'
         Assert-Match $pbx 'dstSubfolderSpec = 13' 'Widget embed phase is not PlugIns.'
-        Assert-Match $pbx 'MARKETING_VERSION = 1\.5\.0;' 'Widget/App marketing version is missing.'
+        Assert-Match $pbx 'MARKETING_VERSION = 1\.5\.2;' 'Widget/App marketing version is missing.'
         Assert-Match $pbx 'INFOPLIST_FILE = WidgetExtension/Info\.plist;' 'Widget custom Info.plist setting is missing.'
         Assert-Match $pbx 'GENERATE_INFOPLIST_FILE = NO;' 'Widget generated Info.plist should be disabled.'
         Assert-True ($pbx -notmatch 'INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier') 'Obsolete generated NSExtension setting is still present.'

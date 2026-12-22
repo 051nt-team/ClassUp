@@ -29,6 +29,7 @@ import {
 } from './motion';
 import type { EffectKey, EffectSettings } from './motion';
 import {
+  addDays,
   dateForWeekDay,
   formatMonthDay,
   formatWeekRange,
@@ -440,6 +441,31 @@ const widgetWeekLabel = computed(() => {
   return `第 ${info.week} 周`;
 });
 
+// 明天用于桌面小组件：今天课程全部结束后立即预览明天，跨日后由原生直接接管今日。
+const tomorrowDate = computed(() => addDays(now.value, 1));
+const tomorrowSemesterInfo = computed<SemesterWeekInfo | null>(() => {
+  const start = semesterStart.value;
+  return start ? getSemesterWeekInfo(start, tomorrowDate.value) : null;
+});
+const tomorrowWeek = computed<number | null>(() => {
+  const info = tomorrowSemesterInfo.value;
+  if (info) return info.state === 'active' ? info.week : null;
+  if (actualWeek.value === null) return null;
+  if (todayNumber.value === 7) {
+    return actualWeek.value >= MAX_WEEK ? null : actualWeek.value + 1;
+  }
+  return actualWeek.value;
+});
+const tomorrowWeekLabel = computed(() => {
+  const info = tomorrowSemesterInfo.value;
+  if (info) {
+    if (info.state === 'before') return '未开学';
+    if (info.state === 'after') return '已结束';
+    return `第 ${info.week} 周`;
+  }
+  return tomorrowWeek.value === null ? '不在教学周' : `第 ${tomorrowWeek.value} 周`;
+});
+
 const actualWeekCourses = computed<Course[]>(() => {
   const week = actualWeek.value;
   if (week === null) return [];
@@ -456,6 +482,18 @@ const actualWeekCourses = computed<Course[]>(() => {
 const todayCoursesActual = computed<Course[]>(() =>
   actualWeekCourses.value.filter((course) => course.day === todayNumber.value),
 );
+
+const tomorrowCoursesActual = computed<Course[]>(() => {
+  const week = tomorrowWeek.value;
+  if (week === null) return [];
+  const day = getTodayWeekday(tomorrowDate.value);
+  return courses.value
+    .filter((course) => course.day === day && isActiveInWeek(course.weeks, week))
+    .sort(
+      (a, b) =>
+        a.start - b.start || a.name.localeCompare(b.name),
+    );
+});
 
 const doneTodayCount = computed(
   () =>
@@ -494,11 +532,16 @@ const nextCourseInfo = computed<NextCourseInfo | null>(() => {
   return null;
 });
 
-/** 今日面板「当前/下一节」的元信息整行文本；溢出时由 ScrollingText 滚动而不是截断时间/地点。 */
-const nextCourseMetaText = computed(() => {
-  const info = nextCourseInfo.value;
-  if (!info) return '';
-  return `${info.dayLabel} ${info.timeRange}${info.room ? ` · ${info.room}` : ' · 未填教室'}`;
+const tomorrowNextCourseInfo = computed<NextCourseInfo | null>(() => {
+  const course = tomorrowCoursesActual.value[0];
+  if (!course) return null;
+  return {
+    course,
+    ongoing: false,
+    room: extractRoomNumber(course.room),
+    timeRange: courseTimeRange(course),
+    dayLabel: '明天',
+  };
 });
 
 /** 今日结束态：只在用户明确开启 todayDone 时覆盖原来的隐藏行为。 */
@@ -507,6 +550,20 @@ const todayDoneInfo = computed<'ended' | 'empty' | null>(() => {
   if (!todayCoursesActual.value.length) return 'empty';
   if (nextCourseInfo.value) return null;
   return doneTodayCount.value === todayCoursesActual.value.length ? 'ended' : null;
+});
+
+/** 今日全部结束后，今日面板立即接上明天第一节课；没有明天课程时保留原结束态。 */
+const todayPanelNextCourseInfo = computed<NextCourseInfo | null>(() => {
+  if (nextCourseInfo.value) return nextCourseInfo.value;
+  if (todayDoneInfo.value !== 'ended') return null;
+  return tomorrowNextCourseInfo.value;
+});
+
+/** 今日面板「当前/下一节」的元信息整行文本；溢出时由 ScrollingText 滚动而不是截断时间/地点。 */
+const todayPanelNextMetaText = computed(() => {
+  const info = todayPanelNextCourseInfo.value;
+  if (!info) return '';
+  return `${info.dayLabel} ${info.timeRange}${info.room ? ` · ${info.room}` : ' · 未填教室'}`;
 });
 
 function statusFor(course: Course): CourseStatus {
@@ -1618,14 +1675,13 @@ async function submitImport() {
 
 const showShare = ref(false);
 const showGuide = ref(false);
-const showDiagnostics = ref(false);
 const showFeedback = ref(false);
 const showWorkshop = ref(false);
 const workshopIcon = ref<WorkshopIconId>('default');
 const workshopIconBusy = ref(false);
 const workshopIslandBusy = ref(false);
 const workshopError = ref('');
-const diagnosticsNote = ref('');
+const feedbackNote = ref('');
 
 // ---------- 胶囊 / 悬浮提醒（首次询问 + 设置页） ----------
 
@@ -1761,7 +1817,7 @@ let lastLoggedHudError = '';
 // ---------- 右下角方形菜单：与底部页签同级，收纳导入/分享/学习/提醒/设置 ----------
 
 interface DockMenuItem {
-	id: 'import' | 'share' | 'appearance' | 'workshop' | 'guide' | 'diagnostics' | 'feedback';
+	id: 'import' | 'share' | 'appearance' | 'workshop' | 'guide' | 'feedback';
   label: string;
 }
 
@@ -1776,7 +1832,6 @@ const dockMenuItems: DockMenuItem[] = [
 	{ id: 'appearance', label: '设置' },
 	{ id: 'workshop', label: '创意工坊' },
 	{ id: 'guide', label: '使用指导' },
-  { id: 'diagnostics', label: '诊断反馈' },
   { id: 'feedback', label: '意见反馈' },
 ];
 
@@ -1813,7 +1868,7 @@ function toggleDockMenu() {
 function runDockAction(id: DockMenuItem['id']) {
   // 先收起菜单再执行动作，避免菜单浮层和弹窗叠在一起
   dockMenuOpen.value = false;
-  diagnosticsNote.value = '';
+  feedbackNote.value = '';
   switch (id) {
     case 'import':
       openImport();
@@ -1830,22 +1885,10 @@ function runDockAction(id: DockMenuItem['id']) {
     case 'guide':
       showGuide.value = true;
       break;
-    case 'diagnostics':
-      showDiagnostics.value = true;
-      break;
     case 'feedback':
       openFeedback();
       break;
   }
-}
-
-/** 打开诊断面板；note 用于从学习页等位置带着上下文进来 */
-function openDiagnostics(note = '') {
-  dockMenuOpen.value = false;
-  clearSettingsGuide();
-  showAppearance.value = false;
-  diagnosticsNote.value = note;
-  showDiagnostics.value = true;
 }
 
 /** 「设置 → 使用指导」：随时回放基础引导，不改变已读状态判定（回放本身是用户主动行为） */
@@ -1856,10 +1899,11 @@ function playGuideFromAbout() {
 }
 
 /** 打开轻量「意见反馈」面板（不带本机日志；由 DiagnosticsPanel 的 feedbackOnly 模式实现）。 */
-function openFeedback() {
+function openFeedback(note = '') {
 	dockMenuOpen.value = false;
 	clearSettingsGuide();
 	showAppearance.value = false;
+	feedbackNote.value = note;
 	showFeedback.value = true;
 }
 
@@ -1962,12 +2006,12 @@ function openWorkshopSettingsSection(section: string) {
 	});
 }
 
-/** 学习页「反馈此问题」：关掉学习页，带着同步上下文打开诊断面板 */
+/** 学习页「反馈此问题」：关掉学习页，带着同步上下文打开意见反馈 */
 function openLearningFeedback(note: string) {
-	openDiagnostics(note);
+	openFeedback(note);
 }
 
-/** 诊断/意见反馈/胶囊诊断等辅助面板关闭后，继续被它们挡住的启动询问或待弹更新。 */
+/** 意见反馈/胶囊诊断等辅助面板关闭后，继续被它们挡住的启动询问或待弹更新。 */
 function onAuxPanelClosed() {
   scheduleHudPromptCheck(250);
 }
@@ -2047,7 +2091,6 @@ function isStartupPromptBlocked(): boolean {
     showPrecisionPrompt.value ||
     showRealtimePrompt.value ||
     showAppearance.value ||
-		showDiagnostics.value ||
 		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
@@ -2543,7 +2586,6 @@ function isStartupModalActive(): boolean {
     showPrecisionPrompt.value ||
     showRealtimePrompt.value ||
     showAppearance.value ||
-		showDiagnostics.value ||
 		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
@@ -3629,6 +3671,8 @@ function buildTodayWidgetPayload(): ReturnType<typeof buildWidgetData> {
     weekLabel: widgetWeekLabel.value,
     todayWeekday: todayNumber.value,
     now: now.value,
+    tomorrowWeek: tomorrowWeek.value,
+    tomorrowWeekLabel: tomorrowWeekLabel.value,
   });
 }
 
@@ -4012,23 +4056,23 @@ onBeforeUnmount(() => {
         </div>
         <Transition :name="fx.today ? 'today-swap' : undefined" mode="out-in">
           <div
-            v-if="nextCourseInfo"
-            :key="'course-' + nextCourseInfo.course.id + '-' + (nextCourseInfo.ongoing ? 'now' : 'next')"
+            v-if="todayPanelNextCourseInfo"
+            :key="'course-' + todayPanelNextCourseInfo.course.id + '-' + (todayPanelNextCourseInfo.ongoing ? 'now' : todayPanelNextCourseInfo.dayLabel)"
             class="today-next"
           >
             <div class="today-next-info">
               <div class="today-next-title">
                 <span class="today-tag">
                   <span
-                    v-if="fx.today && nextCourseInfo.ongoing"
+                    v-if="fx.today && todayPanelNextCourseInfo.ongoing"
                     class="today-live-dot"
                     aria-hidden="true"
                   />
-                  {{ nextCourseInfo.ongoing ? '当前课程' : '下一节课' }}
+                  {{ todayPanelNextCourseInfo.ongoing ? '当前课程' : todayPanelNextCourseInfo.dayLabel === '明天' ? '明天第一节课' : '下一节课' }}
                 </span>
                 <ScrollingText
                   tag="strong"
-                  :text="nextCourseInfo.course.name"
+                  :text="todayPanelNextCourseInfo.course.name"
                   :delay="200"
                   :speed="16"
                   :animated="fx.courseText"
@@ -4038,7 +4082,7 @@ onBeforeUnmount(() => {
               <ScrollingText
                 tag="span"
                 class="today-next-meta"
-                :text="nextCourseMetaText"
+                :text="todayPanelNextMetaText"
                 :delay="200"
                 :speed="16"
                 :animated="fx.courseText"
@@ -4911,6 +4955,182 @@ onBeforeUnmount(() => {
       <div class="editor" role="dialog" aria-modal="true" aria-label="设置">
         <h2>设置</h2>
 
+        <section class="appearance-section">
+          <h3>应用与更新</h3>
+          <div class="about-card">
+            <div class="about-head">
+              <strong>ClassUp</strong>
+              <span class="about-version">v{{ appVersion }}</span>
+            </div>
+            <p class="hint">作者：{{ authorName }}</p>
+            <p class="hint contributors">
+              重要贡献者：
+              <template v-for="(contributor, index) in contributors" :key="contributor.name">
+                <a
+                  class="contributor-link"
+                  :href="contributor.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  @click.prevent="openContributor(contributor.url)"
+                >{{ contributor.name }}</a><span v-if="index < contributors.length - 1">、</span>
+              </template>
+            </p>
+            <p v-if="authorEmail" class="hint">邮箱：{{ authorEmail }}</p>
+            <div class="about-links">
+	<a
+		class="btn small"
+		:href="repoUrl"
+		:target="repoLinkTarget"
+		:rel="repoLinkTarget ? 'noopener noreferrer' : undefined"
+	>
+		GitHub 仓库
+	</a>
+	<button
+		type="button"
+		class="btn small"
+		data-testid="lanzou-download"
+		@click="openLanzouDownload"
+	>
+		蓝奏云下载
+	</button>
+					<button
+						type="button"
+						class="btn small"
+						:disabled="updateChecking"
+						@click="checkUpdatesManually"
+					>
+						{{ updateChecking ? '检查中…' : '检查更新' }}
+					</button>
+					<button
+						type="button"
+						class="btn small"
+						data-testid="open-changelog"
+						@click="openChangelog"
+					>
+						本版更新内容
+					</button>
+              <button
+                type="button"
+                class="btn small"
+                @click="playGuideFromAbout"
+              >
+                使用指导
+              </button>
+              <button
+                type="button"
+                class="btn small"
+                data-testid="open-feedback"
+                @click="openFeedback()"
+              >
+                意见反馈
+              </button>
+              <a
+                v-if="authorEmail"
+                class="btn small"
+                :href="`mailto:${authorEmail}`"
+              >
+                联系作者
+              </a>
+            </div>
+            <div v-if="isAndroidApp" class="about-notify">
+              <div class="setting-row">
+                <div class="setting-copy">
+                  <strong>新版本摘要通知</strong>
+                  <p class="hint">
+                    后台通过原生闹钟检查 GitHub Release，发现新版本时发一条带更新摘要的系统通知；
+                    不依赖后端，也不会上传任何数据。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="switch"
+                  role="switch"
+                  :class="{ on: updateNotifyStatus.enabled }"
+                  :aria-checked="updateNotifyStatus.enabled"
+                  :disabled="updateNotifyBusy"
+                  aria-label="新版本摘要通知"
+                  @click="toggleUpdateNotify"
+                >
+                  <span class="switch-knob" />
+                </button>
+              </div>
+              <div class="about-notify-row">
+                <label class="about-interval">
+                  <span>检查周期</span>
+                  <select
+                    :value="updateNotifyStatus.intervalHours"
+                    :disabled="updateNotifyBusy || !updateNotifyStatus.enabled"
+                    aria-label="后台检查周期"
+                    @change="changeUpdateNotifyInterval"
+                  >
+                    <option :value="6">每 6 小时</option>
+                    <option :value="12">每 12 小时</option>
+                    <option :value="24">每 24 小时</option>
+                  </select>
+                </label>
+                <span class="hint">
+                  下次检查：{{ updateNotifyStatus.nextCheckLabel }}
+                </span>
+              </div>
+              <p v-if="updateNotifyStatus.lastError" class="hint">
+                上次后台检查：{{ updateNotifyStatus.lastError }}
+              </p>
+              <p
+                v-if="updateNotifyStatus.rateLimitedUntil > Date.now()"
+                class="hint"
+              >
+                GitHub 请求已限流，自动检查已退避到 {{ updateNotifyStatus.nextCheckLabel }}；
+                5 分钟内手动检查也不会重复请求。
+              </p>
+              <p
+                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
+                class="hint"
+              >
+                系统通知未开启，新版本通知可能不会显示。
+              </p>
+              <div
+                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
+                class="buttons"
+              >
+                <button type="button" class="btn small" @click="openUpdateNotifySettings">
+                  去开启通知
+                </button>
+              </div>
+              <p v-if="updateNotifyError" class="error">{{ updateNotifyError }}</p>
+            </div>
+            <p
+              v-if="updateStatusText"
+              :class="updateStatusFailed ? 'error update-status' : 'hint update-status'"
+            >
+              {{ updateStatusText }}
+            </p>
+            <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
+            <div v-if="updateStatusFailed" class="update-fallback about-fallback">
+              <p class="hint">
+                GitHub 暂时不可用，可改用蓝奏云备用下载；提取码
+                <strong>{{ FALLBACK_UPDATE.password }}</strong>
+              </p>
+              <div class="buttons update-fallback-actions">
+                <button
+                  type="button"
+                  class="btn small"
+                  @click="openFallbackUpdate"
+                >
+                  打开蓝奏云
+                </button>
+                <button
+                  type="button"
+                  class="btn small"
+                  @click="copyFallbackPassword"
+                >
+                  复制提取码
+                </button>
+              </div>
+            </div>
+            <p class="hint about-copy">© 2026 ClassUp · 仅供学习交流</p>
+          </div>
+        </section>
+
 			<section class="appearance-section" data-settings-section="wallpaper">
 				<h3>壁纸</h3>
           <div
@@ -5553,188 +5773,6 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section class="appearance-section">
-          <h3>应用与更新</h3>
-          <div class="about-card">
-            <div class="about-head">
-              <strong>ClassUp</strong>
-              <span class="about-version">v{{ appVersion }}</span>
-            </div>
-            <p class="hint">作者：{{ authorName }}</p>
-            <p class="hint contributors">
-              重要贡献者：
-              <template v-for="(contributor, index) in contributors" :key="contributor.name">
-                <a
-                  class="contributor-link"
-                  :href="contributor.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  @click.prevent="openContributor(contributor.url)"
-                >{{ contributor.name }}</a><span v-if="index < contributors.length - 1">、</span>
-              </template>
-            </p>
-            <p v-if="authorEmail" class="hint">邮箱：{{ authorEmail }}</p>
-            <div class="about-links">
-	<a
-		class="btn small"
-		:href="repoUrl"
-		:target="repoLinkTarget"
-		:rel="repoLinkTarget ? 'noopener noreferrer' : undefined"
-	>
-		GitHub 仓库
-	</a>
-	<button
-		type="button"
-		class="btn small"
-		data-testid="lanzou-download"
-		@click="openLanzouDownload"
-	>
-		蓝奏云下载
-	</button>
-					<button
-						type="button"
-						class="btn small"
-						:disabled="updateChecking"
-						@click="checkUpdatesManually"
-					>
-						{{ updateChecking ? '检查中…' : '检查更新' }}
-					</button>
-					<button
-						type="button"
-						class="btn small"
-						data-testid="open-changelog"
-						@click="openChangelog"
-					>
-						本版更新内容
-					</button>
-              <button
-                type="button"
-                class="btn small"
-                @click="playGuideFromAbout"
-              >
-                使用指导
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                @click="openDiagnostics()"
-              >
-                诊断与反馈
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                data-testid="open-feedback"
-                @click="openFeedback"
-              >
-                意见反馈
-              </button>
-              <a
-                v-if="authorEmail"
-                class="btn small"
-                :href="`mailto:${authorEmail}`"
-              >
-                联系作者
-              </a>
-            </div>
-            <div v-if="isAndroidApp" class="about-notify">
-              <div class="setting-row">
-                <div class="setting-copy">
-                  <strong>新版本摘要通知</strong>
-                  <p class="hint">
-                    后台通过原生闹钟检查 GitHub Release，发现新版本时发一条带更新摘要的系统通知；
-                    不依赖后端，也不会上传任何数据。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  class="switch"
-                  role="switch"
-                  :class="{ on: updateNotifyStatus.enabled }"
-                  :aria-checked="updateNotifyStatus.enabled"
-                  :disabled="updateNotifyBusy"
-                  aria-label="新版本摘要通知"
-                  @click="toggleUpdateNotify"
-                >
-                  <span class="switch-knob" />
-                </button>
-              </div>
-              <div class="about-notify-row">
-                <label class="about-interval">
-                  <span>检查周期</span>
-                  <select
-                    :value="updateNotifyStatus.intervalHours"
-                    :disabled="updateNotifyBusy || !updateNotifyStatus.enabled"
-                    aria-label="后台检查周期"
-                    @change="changeUpdateNotifyInterval"
-                  >
-                    <option :value="6">每 6 小时</option>
-                    <option :value="12">每 12 小时</option>
-                    <option :value="24">每 24 小时</option>
-                  </select>
-                </label>
-                <span class="hint">
-                  下次检查：{{ updateNotifyStatus.nextCheckLabel }}
-                </span>
-              </div>
-              <p v-if="updateNotifyStatus.lastError" class="hint">
-                上次后台检查：{{ updateNotifyStatus.lastError }}
-              </p>
-              <p
-                v-if="updateNotifyStatus.rateLimitedUntil > Date.now()"
-                class="hint"
-              >
-                GitHub 请求已限流，自动检查已退避到 {{ updateNotifyStatus.nextCheckLabel }}；
-                5 分钟内手动检查也不会重复请求。
-              </p>
-              <p
-                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
-                class="hint"
-              >
-                系统通知未开启，新版本通知可能不会显示。
-              </p>
-              <div
-                v-if="updateNotifyStatus.enabled && updateNotifyStatus.notifyPermission !== 'granted'"
-                class="buttons"
-              >
-                <button type="button" class="btn small" @click="openUpdateNotifySettings">
-                  去开启通知
-                </button>
-              </div>
-              <p v-if="updateNotifyError" class="error">{{ updateNotifyError }}</p>
-            </div>
-            <p
-              v-if="updateStatusText"
-              :class="updateStatusFailed ? 'error update-status' : 'hint update-status'"
-            >
-              {{ updateStatusText }}
-            </p>
-            <p v-if="updateOpenError" class="error">{{ updateOpenError }}</p>
-            <div v-if="updateStatusFailed" class="update-fallback about-fallback">
-              <p class="hint">
-                GitHub 暂时不可用，可改用蓝奏云备用下载；提取码
-                <strong>{{ FALLBACK_UPDATE.password }}</strong>
-              </p>
-              <div class="buttons update-fallback-actions">
-                <button
-                  type="button"
-                  class="btn small"
-                  @click="openFallbackUpdate"
-                >
-                  打开蓝奏云
-                </button>
-                <button
-                  type="button"
-                  class="btn small"
-                  @click="copyFallbackPassword"
-                >
-                  复制提取码
-                </button>
-              </div>
-            </div>
-            <p class="hint about-copy">© 2026 ClassUp · 仅供学习交流</p>
-          </div>
-        </section>
 
         <p v-if="appearanceError" class="error">{{ appearanceError }}</p>
 
@@ -6097,13 +6135,9 @@ onBeforeUnmount(() => {
       @refresh-hud="refreshHudStatus"
     />
     <DiagnosticsPanel
-      v-model:open="showDiagnostics"
-      :initial-note="diagnosticsNote"
-      @close="onAuxPanelClosed"
-    />
-    <DiagnosticsPanel
       v-model:open="showFeedback"
       feedback-only
+      :initial-note="feedbackNote"
       initial-subject="意见反馈"
       @close="onAuxPanelClosed"
     />
@@ -6569,6 +6603,7 @@ onBeforeUnmount(() => {
 }
 
 .week-pill {
+  margin-left: auto;
   display: inline-flex;
   flex-direction: column;
   align-items: center;

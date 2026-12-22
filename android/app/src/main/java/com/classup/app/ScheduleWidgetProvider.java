@@ -176,6 +176,15 @@ public class ScheduleWidgetProvider extends AppWidgetProvider {
         views.setTextViewText(R.id.widget_progress_text, model.progressText);
         int progress = Math.max(0, Math.min(100, model.progress));
         views.setProgressBar(R.id.widget_progress, 100, progress, false);
+        // 教室作为整块背景水印；没有可用教室（例如待定/空态）时隐藏，避免挡住文字。
+        String watermarkRoom = model.watermarkRoom == null ? "" : model.watermarkRoom;
+        views.setTextViewText(R.id.widget_room_watermark, watermarkRoom);
+        // RemoteViews 的 autoSizeTextType 在部分桌面不生效（会测不出字高）；按教室显示宽度
+        // 手动计算字号，让一组/多组教室号都尽量撑满进度条下方的矩形区域。
+        views.setViewVisibility(
+            R.id.widget_room_watermark,
+            watermarkRoom.isEmpty() ? View.GONE : View.VISIBLE
+        );
 
         // 主体：有可展示课程时显示最多两行；否则显示模型给出的空状态/跨日提示文案。
         int count = model.rows == null ? 0 : model.rows.size();

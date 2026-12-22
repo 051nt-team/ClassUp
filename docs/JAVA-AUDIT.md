@@ -1,6 +1,6 @@
 # Android 原生代码审计说明
 
-配合 `android/app/src/main/java/com/classup/app/` 源码注释，说明职责、线程/安全边界与取舍；功能或安全边界变化时同步更新。当前基线：1.5.1（minSdk 26 / targetSdk 37 / compileSdk 37；AGP 9.5.3 / Gradle 9.9.4）。当前发布/验证权威见 [RELEASE-1.5.1.md](RELEASE-1.5.1.md)；HUD=实时胶囊/悬浮提醒。沿革：1.3 Widget*/Chaoxing*；1.4 Overlay*/UpdateNotify*/MainActivity 扩展；1.4.2 统一投递、诊断与第二版 UI 改版（高精度/实时引导、去自定义建议、课程滚动——前端为主，原生仅 `OverlayService` 去停止动作）；1.5.0 WorkshopPlugin/NotificationVibration/Apple 药丸胶囊；1.5.0 学习通仅作业、胶囊兜底去旧圆角；1.1.1 OpenExternalPlugin。`docs/CUSTOM-CAPSULE-REDESIGN.md` **仅方案未实现**，不参与构建。
+配合 `android/app/src/main/java/com/classup/app/` 源码注释，说明职责、线程/安全边界与取舍；功能或安全边界变化时同步更新。当前基线：1.5.2（minSdk 26 / targetSdk 37 / compileSdk 37；AGP 9.5.3 / Gradle 9.9.4）。当前发布/验证权威见 [RELEASE-1.5.2.md](RELEASE-1.5.2.md)；HUD=实时胶囊/悬浮提醒。沿革：1.3 Widget*/Chaoxing*；1.4 Overlay*/UpdateNotify*/MainActivity 扩展；1.4.2 统一投递、诊断与第二版 UI 改版（高精度/实时引导、去自定义建议、课程滚动——前端为主，原生仅 `OverlayService` 去停止动作）；1.5.0 WorkshopPlugin/NotificationVibration/Apple 药丸胶囊；1.5.0 学习通仅作业、胶囊兜底去旧圆角；1.1.1 OpenExternalPlugin。`docs/CUSTOM-CAPSULE-REDESIGN.md` **仅方案未实现**，不参与构建。
 
 ## 文件职责
 

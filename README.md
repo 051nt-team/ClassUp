@@ -15,7 +15,7 @@
 - **导航与进度**：底部三页签（周课表/每日课程/学习）+ 三横杠菜单（导入/分享/提醒/设置/创意工坊/指导/诊断反馈/意见反馈）；今日进度按已上/总分钟+节数，已结束置灰、进行中显示剩余分钟，今天课程结束后隐藏当前/下一节区域，历史课程按实际日期判断。
 - **教务导入**：Android/iOS 通过学校统一身份认证；确认开学第一周周一（非周一归一），跳当前周；密码仅在本次请求内存中使用，不保存。
 - **分享**：文本/系统分享/复制/二维码生成与图片分享/App 内扫码；兼容 `CLASSUP-SHARE-V1.` 旧文本码与 `CLASSUP-SHARE-QR1.` 压缩二维码；预览确认覆盖。
-- **小组件（4×2）**：未上课程/剩余节数/已上总/进度；原生按当前时间重算；默认低功耗可能延迟几分钟。**首次启动询问高精度刷新（「去设置开启」）：关闭弹层并打开 App 设置、滚动到「桌面小组件」高精度入口，目标按钮 `.guide-target` 灰色脉冲（`guide-gray-pulse-*` 1.4s）+ `guide-tip-precision`「高精度刷新」；不自动打开系统设置**；在设置点「一键开启」才保存高精度（缺「闹钟和提醒」时自动打开精确闹钟设置）；拒绝写 `classup.widget.precisionPrompted=1`，设置保留一键开启；已开启自动跳过并标记；设置中无开关。
+- **小组件（4×2）**：未上课程/剩余节数/已上总/进度；原生按当前时间重算；默认低功耗可能延迟几分钟；**教室号移出课程行，作为进度条下方矩形区域居中的灰色等宽水印（Cascadia Mono，自动最大字号填充）；空课/待定/跨日时隐藏；今天全部结束后立即切到明天课程，跨日后接管今日，今日面板也接上明天第一节课**。**首次启动询问高精度刷新（「去设置开启」）：关闭弹层并打开 App 设置、滚动到「桌面小组件」高精度入口，目标按钮 `.guide-target` 灰色脉冲（`guide-gray-pulse-*` 1.4s）+ `guide-tip-precision`「高精度刷新」；不自动打开系统设置**；在设置点「一键开启」才保存高精度（缺「闹钟和提醒」时自动打开精确闹钟设置）；拒绝写 `classup.widget.precisionPrompted=1`，设置保留一键开启；已开启自动跳过并标记；设置中无开关。
 - **小组件一键添加兼容**：点击「＋ 添加桌面小组件」先立即反馈，不再被课表同步阻塞；请求携带小组件预览图；部分 vivo/iQOO 桌面不主动弹确认框时自动回桌面，并提示「长按桌面空白处 → 原子组件 → ClassUp 今日课程」；完全不支持时给出手动添加指引。
 - **学习通（只读，仅作业）**：「学习」内 WebView 手动登录；只同步作业，**不再检测/展示考试**（移除考试页签、考试标签、考试提示、考试接口请求；旧缓存里的考试条目与考试 warning 自动过滤）；待完成/全部筛选、按时间排序、任务缓存、在带登录态的内置页面打开原页；非官方只读，尚未用真实账号全量验收（发布前需补）；不刷课/刷题/自动答题/提交。
 - **使用指导**：首次或 `GUIDE_VERSION` 变化自动展示（可跳过）、可回放；`GUIDE_VERSION=1.5.0`（不强制重看；文字已同步「耗电行为控制」、胶囊样式与学习通仅作业）；已同步创意工坊、通知震动、开机自启动与课表文字动效说明。
@@ -81,7 +81,7 @@ npm run android               # sync 后打开 Android Studio
 
 > **JDK 21/Gradle 清理（优先 21，兼容 21–24）**：已移除强制 Java 25 的 `android/gradle/gradle-daemon-jvm.properties`；1.4.2 起 `android/gradle.properties` 不再固定 `org.gradle.java.home`，`android/settings.gradle` 去掉 foojay toolchain 插件；AGP 9.5.3 保留已验证。JDK 21 来源：`.\build.ps1` 自动设 `JAVA_HOME`、直接 `gradlew.bat` 用 `JAVA_HOME` 或用户级 `%USERPROFILE%\.gradle\gradle.properties` 的 `org.gradle.java.home`（勿提交）、Android Studio 用 IDE Gradle JDK；jlink/AS 排障见 RELEASE-1.4.2。
 
-当前 **1.5.1（versionCode 11）**；上一版 1.5.0（10）、1.5.0 初版（9）、1.4.2（8）、1.4.1（7；**仓库当前没有该 tag，发布前确认 GitHub Release**）、1.4.0（6）。版本在 `package.json`、`package-lock.json`（顶层与 `packages[""]`）、`android/app/build.gradle`；发布递增版本/Tag（`v1.5.1`），签名 APK 作为 Release 资产。详见 [RELEASE-1.5.1](docs/RELEASE-1.5.1.md)。
+当前 **1.5.2（versionCode 12）**；上一版 1.5.1（11）、1.5.0（10）、1.5.0 初版（9）、1.4.2（8）、1.4.1（7；**仓库当前没有该 tag，发布前确认 GitHub Release**）、1.4.0（6）。版本在 `package.json`、`package-lock.json`（顶层与 `packages[""]`）、`android/app/build.gradle`；发布递增版本/Tag（`v1.5.2`），签名 APK 作为 Release 资产。详见 [RELEASE-1.5.1](docs/RELEASE-1.5.1.md)。
 
 ## iOS 构建
 
@@ -289,16 +289,22 @@ pwsh -NoProfile -File .\tests\Test-BuildIos.ps1
 | 文档 | 内容 |
 |---|---|
 | [README.md](README.md) | 概览/功能/操作/构建/隐私/限制/更新记录 |
-| [docs/RELEASE-1.5.1.md](docs/RELEASE-1.5.1.md) | **当前版本**发布指南：课表文字滚动默认关闭/vivo 小组件修复/开机自启动/提醒精度/验收/构建签名/Release 草稿 |
+| [docs/RELEASE-1.5.2.md](docs/RELEASE-1.5.2.md) | **当前版本**发布指南：小组件教室背景水印/vivo 小组件修复/开机自启动/提醒精度/验收/构建签名/Release 草稿 |
 | [docs/JAVA-AUDIT.md](docs/JAVA-AUDIT.md) | 原生职责/线程/权限安全/取舍/审计清单 |
 | [docs/CUSTOM-CAPSULE-REDESIGN.md](docs/CUSTOM-CAPSULE-REDESIGN.md) | 自定义悬浮胶囊样式改造方案（**仅方案未实现**；单窗双态「ClassUp 胶囊」、48dp 收起/304dp 展开、NOTICE 互斥、长文本滚动、主题/无障碍、实现映射/分阶段/验收；待后续任务） |
-| 归档：[1.5.0](docs/RELEASE-1.5.0.md) · [1.4.2](docs/RELEASE-1.4.2.md) · [1.4.1](docs/RELEASE-1.4.1.md) · [1.4.0](docs/RELEASE-1.4.0.md) · [1.3.0](docs/RELEASE-1.3.0.md) · [1.2.0](docs/RELEASE-1.2.0.md) · [1.1.1](docs/RELEASE-1.1.1.md) · [1.1](docs/RELEASE-1.1.md) | 历史发布指南（保留当时事实） |
+| 归档：[1.5.1](docs/RELEASE-1.5.1.md) · [1.5.0](docs/RELEASE-1.5.0.md) · [1.4.2](docs/RELEASE-1.4.2.md) · [1.4.1](docs/RELEASE-1.4.1.md) · [1.4.0](docs/RELEASE-1.4.0.md) · [1.3.0](docs/RELEASE-1.3.0.md) · [1.2.0](docs/RELEASE-1.2.0.md) · [1.1.1](docs/RELEASE-1.1.1.md) · [1.1](docs/RELEASE-1.1.md) | 历史发布指南（保留当时事实） |
 
-> 历史文档保留当时事实与旧称呼（「外观」「关于」、旧 JDK 路径、已被取代的行为），仅加归档横幅与少量勘误说明；以 1.5.1 为准；当前版本发布指南为 `RELEASE-1.5.1.md`，方案文档仍为后续扩展。
+> 历史文档保留当时事实与旧称呼（「外观」「关于」、旧 JDK 路径、已被取代的行为），仅加归档横幅与少量勘误说明；以 1.5.2 为准；当前版本发布指南为 `RELEASE-1.5.2.md`，方案文档仍为后续扩展。
 >
 > 历史归档校正：仓库当前没有 `v1.4.1` tag（是否已发布以 GitHub 为准，发布前确认）；v1.2.0 tag 的 `package.json` 仍 1.1.1（发布包由工作树构建）、v1.0.0 tag 与发布包版本/权限不一致；1.1.2/1.2.1/1.3.1 回滚版号未发布（versionCode 4/5/6 实际由 1.2.0/1.3.0/1.4.0 使用）。以上依据各历史指南、tag 与发布包核对；本机审计明细不进仓库。
 
 ## 更新记录
+
+### v1.5.2（versionCode 12）
+- **小组件教室背景水印**：移除每行末尾的教室文本；教室号放在进度条下方的矩形区域居中显示，灰色 + Cascadia Mono 等宽字体，`autoSize` 自动用最大字号填充；空课/教室待定/跨日时隐藏。课程行仅保留状态与时间，课程名获得更多宽度。
+- **小组件/今日面板切明日**：今天课程全部结束后立即显示明天的课（日期、周次、明日剩余、课程/教室水印）；跨到明天后自动接管今日；今日面板也接上明天第一节课；桌面组件在明天课程边界继续刷新。
+- **设置与菜单**：跳转周次按钮推到今日面板最右侧；删除「诊断反馈」入口（菜单与设置页）；意见反馈新增 1–5 星评分并随报告带出；设置「应用与更新」置顶。
+- 版本 1.5.2/12；`GUIDE_VERSION` 仍为 1.5.0（不强制重看）；iOS `MARKETING_VERSION` 同步 1.5.2；最终构建 21:16:02（调试）/21:16:24（未签名），assets `index-DQH-ZPJy.js` / `index-DK7zEjbO.css`；测试：WidgetRecompute 纯 Java 519 通过、JS widget 197 通过、v151-changelog-unit 6/6、v151-new 10/11（旧创意工坊文案断言）；模拟器 UIAutomator 验证进度条下方的 CC101 自适应灰色等宽水印、今天结束切明日；真机验证菜单/设置/周次右对齐/星级评分与今日面板切明日。
 
 ### v1.5.1（versionCode 11）
 - **课表文字滚动默认关闭**：课表文字静止、课名最多两行；可在 设置 → 动效 手动开启滚动；升级时首次加载会把旧设置中的 courseText 迁移为关闭。
@@ -331,7 +337,7 @@ pwsh -NoProfile -File .\tests\Test-BuildIos.ps1
 ### 更早
 - v1.3.0（5）、v1.2.0（4）、v1.1.1（3）、v1.1.0（2）、v1.0.0（1）；变更见下方历史发布指南。
 
-各版本发布指南：[RELEASE-1.5.1](docs/RELEASE-1.5.1.md)、[RELEASE-1.5.0](docs/RELEASE-1.5.0.md)、[1.4.2](docs/RELEASE-1.4.2.md)、[1.4.1](docs/RELEASE-1.4.1.md)、[1.4.0](docs/RELEASE-1.4.0.md)、[1.3.0](docs/RELEASE-1.3.0.md)、[1.2.0](docs/RELEASE-1.2.0.md)、[1.1.1](docs/RELEASE-1.1.1.md)、[1.1](docs/RELEASE-1.1.md)。
+各版本发布指南：[RELEASE-1.5.2](docs/RELEASE-1.5.2.md)、[RELEASE-1.5.1](docs/RELEASE-1.5.1.md)、[RELEASE-1.5.0](docs/RELEASE-1.5.0.md)、[1.4.2](docs/RELEASE-1.4.2.md)、[1.4.1](docs/RELEASE-1.4.1.md)、[1.4.0](docs/RELEASE-1.4.0.md)、[1.3.0](docs/RELEASE-1.3.0.md)、[1.2.0](docs/RELEASE-1.2.0.md)、[1.1.1](docs/RELEASE-1.1.1.md)、[1.1](docs/RELEASE-1.1.md)。
 
 ## 贡献者
 

@@ -139,6 +139,8 @@ public final class WidgetRecompute {
         public final int doneCount;
         public final int totalCount;
         public final List<Row> rows;
+        /** 第一门未结束课程的教室号，作为整块小组件的水印背景；没有可用教室时为空。 */
+        public final String watermarkRoom;
 
         RenderModel(
             boolean stale,
@@ -153,7 +155,8 @@ public final class WidgetRecompute {
             int remainingCount,
             int doneCount,
             int totalCount,
-            List<Row> rows
+            List<Row> rows,
+            String watermarkRoom
         ) {
             this.stale = stale;
             this.recomputed = recomputed;
@@ -168,6 +171,7 @@ public final class WidgetRecompute {
             this.doneCount = doneCount;
             this.totalCount = totalCount;
             this.rows = rows == null ? Collections.<Row>emptyList() : rows;
+            this.watermarkRoom = watermarkRoom == null ? "" : watermarkRoom;
         }
     }
 
@@ -178,6 +182,12 @@ public final class WidgetRecompute {
         boolean rawMode;
         String isoDate = "";
         List<Course> courses = new ArrayList<>();
+        /** 1.5.2 payload 是否携带了可用的明天课程（即使明天没课也有效）。 */
+        boolean hasTomorrow;
+        String tomorrowDate = "";
+        String tomorrowWeekLabel = "";
+        String tomorrowEmptyText = "";
+        List<Course> tomorrowCourses = new ArrayList<>();
 
         ParsedPayload(JSONObject data) {
             this.data = data;
@@ -214,10 +224,14 @@ public final class WidgetRecompute {
         ParsedPayload parsed = parsePayload(payloadJson);
 
         if (parsed.rawMode) {
-            if (!parsed.isoDate.equals(formatIsoDate(cal))) {
-                return staleModel(cal);
+            String todayIso = formatIsoDate(cal);
+            if (parsed.isoDate.equals(todayIso)) {
+                return recomputedModel(cal, parsed, false);
             }
-            return recomputedModel(cal, parsed);
+            if (parsed.hasTomorrow && parsed.tomorrowDate.equals(todayIso)) {
+                return recomputedModel(cal, parsed, true);
+            }
+            return staleModel(cal);
         }
         return legacyModel(cal, parsed.data, legacyProgress);
     }
@@ -237,17 +251,24 @@ public final class WidgetRecompute {
             0,
             0,
             0,
-            Collections.<Row>emptyList()
+            Collections.<Row>emptyList(),
+            ""
         );
     }
 
-    private static RenderModel recomputedModel(Calendar cal, ParsedPayload parsed) {
+    private static RenderModel recomputedModel(
+        Calendar cal,
+        ParsedPayload parsed,
+        boolean useTomorrowAsToday
+    ) {
         double nowMinutes = minutesOfDay(cal);
         List<Row> rows = new ArrayList<>();
+        String watermarkRoom = "";
         int totalMinutes = 0;
         double elapsedMinutes = 0.0;
+        List<Course> sourceCourses = useTomorrowAsToday ? parsed.tomorrowCourses : parsed.courses;
 
-        for (Course course : parsed.courses) {
+        for (Course course : sourceCourses) {
             int duration = Math.max(0, course.endMinutes - course.startMinutes);
             totalMinutes += duration;
             if (duration > 0) {
@@ -267,11 +288,15 @@ public final class WidgetRecompute {
             String time = course.time.isEmpty()
                 ? formatClock(course.startMinutes) + "–" + formatClock(course.endMinutes)
                 : course.time;
-            String meta = prefix + " · " + time + (room.isEmpty() ? "" : " · " + room);
+            // 教室不再挤在行尾：第一门未结束课程的教室会作为整块背景水印。
+            if (rows.isEmpty() && !room.isEmpty() && !TEXT_ROOM_FALLBACK.equals(room)) {
+                watermarkRoom = room;
+            }
+            String meta = prefix + " · " + time;
             rows.add(new Row(group, name, meta));
         }
 
-        int total = parsed.courses.size();
+        int total = sourceCourses.size();
         int remaining = rows.size();
         int done = total - remaining;
         int progress = 0;
@@ -283,7 +308,9 @@ public final class WidgetRecompute {
         String emptyText;
         if (total == 0) {
             // 新 payload 里空课原因由前端写入 emptyText（“今天没有课”/“不在教学周内”）。
-            String provided = optText(parsed.data, "emptyText", "");
+            String provided = useTomorrowAsToday
+                ? parsed.tomorrowEmptyText
+                : optText(parsed.data, "emptyText", "");
             emptyText = provided.isEmpty() ? TEXT_EMPTY_DEFAULT : provided;
         } else if (remaining == 0) {
             emptyText = TEXT_ALL_DONE;
@@ -291,7 +318,15 @@ public final class WidgetRecompute {
             emptyText = "";
         }
 
-        String weekLabel = optText(parsed.data, "weekLabel", "");
+        // 今天有课且全部结束：立即切到明天课程预览，而不是等到 00:01。
+        // 若当前已经是 payload 的明天，则 useTomorrowAsToday=true，不再继续切后天（没有数据）。
+        if (!useTomorrowAsToday && remaining == 0 && total > 0 && parsed.hasTomorrow) {
+            return tomorrowPreviewModel(cal, parsed);
+        }
+
+        String weekLabel = useTomorrowAsToday
+            ? parsed.tomorrowWeekLabel
+            : optText(parsed.data, "weekLabel", "");
         String weekText = weekLabel.isEmpty() ? TEXT_WEEK_UNSET : weekLabel;
 
         return new RenderModel(
@@ -307,7 +342,54 @@ public final class WidgetRecompute {
             remaining,
             done,
             total,
-            rows
+            rows,
+            watermarkRoom
+        );
+    }
+
+    /** 今天课程全部结束后立刻展示“明天的课”：日期/周次切到明天，全部按未开始预览。 */
+    private static RenderModel tomorrowPreviewModel(Calendar cal, ParsedPayload parsed) {
+        List<Row> rows = new ArrayList<>();
+        String watermarkRoom = "";
+        for (Course course : parsed.tomorrowCourses) {
+            String group = course.group.isEmpty() ? TEXT_GROUP_FALLBACK : course.group;
+            String name = course.name.isEmpty() ? TEXT_NAME_FALLBACK : course.name;
+            String room = course.room.isEmpty() ? TEXT_ROOM_FALLBACK : course.room;
+            String time = course.time.isEmpty()
+                ? formatClock(course.startMinutes) + "–" + formatClock(course.endMinutes)
+                : course.time;
+            if (rows.isEmpty() && !room.isEmpty() && !TEXT_ROOM_FALLBACK.equals(room)) {
+                watermarkRoom = room;
+            }
+            rows.add(new Row(group, name, STATUS_UPCOMING + " · " + time));
+        }
+
+        int total = rows.size();
+        String provided = parsed.tomorrowEmptyText;
+        String emptyText = total > 0
+            ? ""
+            : (provided.isEmpty() ? "明天没有课" : provided);
+        String weekText = parsed.tomorrowWeekLabel.isEmpty()
+            ? TEXT_WEEK_UNSET
+            : parsed.tomorrowWeekLabel;
+
+        Calendar tomorrow = (Calendar) cal.clone();
+        tomorrow.add(Calendar.DAY_OF_YEAR, 1);
+        return new RenderModel(
+            false,
+            true,
+            false,
+            weekdayName(tomorrow) + " · " + formatMonthDay(tomorrow),
+            weekText,
+            "明日剩余 " + total + " 节",
+            "已上 0/" + total + " · 0%",
+            emptyText,
+            0,
+            total,
+            0,
+            total,
+            rows,
+            watermarkRoom
         );
     }
 
@@ -344,6 +426,7 @@ public final class WidgetRecompute {
         int progress = Math.max(0, Math.min(100, legacyProgress));
 
         List<Row> rows = new ArrayList<>();
+        String watermarkRoom = "";
         JSONArray courses = data.optJSONArray("courses");
         if (courses != null) {
             for (int i = 0; i < courses.length(); i++) {
@@ -362,8 +445,8 @@ public final class WidgetRecompute {
                     meta.append(STATUS_ONGOING).append(" · ");
                 }
                 meta.append(time);
-                if (!room.isEmpty()) {
-                    meta.append(" · ").append(room);
+                if (rows.isEmpty() && !room.isEmpty() && !TEXT_ROOM_FALLBACK.equals(room)) {
+                    watermarkRoom = room;
                 }
                 rows.add(
                     new Row(
@@ -388,7 +471,8 @@ public final class WidgetRecompute {
             remainingCount,
             doneCount,
             totalCount,
-            rows
+            rows,
+            watermarkRoom
         );
     }
 
@@ -418,10 +502,15 @@ public final class WidgetRecompute {
         long best = Math.min(fallbackAt, rolloverAt);
 
         ParsedPayload parsed = parsePayload(payloadJson);
-        if (parsed.rawMode && parsed.isoDate.equals(formatIsoDate(cal))) {
+        String todayIso = formatIsoDate(cal);
+        boolean todayMode = parsed.rawMode && parsed.isoDate.equals(todayIso);
+        boolean tomorrowAsToday =
+            parsed.rawMode && parsed.hasTomorrow && parsed.tomorrowDate.equals(todayIso);
+        if (todayMode || tomorrowAsToday) {
             // 1) 今天所有课程的开始/结束边界（含已结束课程，只要触发时间还没到就纳入；
             //    已过去的边界自动被 startAt > nowMillis 过滤掉）。
-            for (Course course : parsed.courses) {
+            List<Course> currentCourses = tomorrowAsToday ? parsed.tomorrowCourses : parsed.courses;
+            for (Course course : currentCourses) {
                 long startAt = localTimeAt(cal, zone, course.startMinutes) + BOUNDARY_SLACK_MS;
                 long endAt = localTimeAt(cal, zone, course.endMinutes) + BOUNDARY_SLACK_MS;
                 if (startAt > nowMillis) {
@@ -431,12 +520,30 @@ public final class WidgetRecompute {
                     best = Math.min(best, endAt);
                 }
             }
+            // 1.5.2：今天课程结束前后都要及时切到明天，因此把明天的开始/结束边界也纳入；
+            // 跨过 00:01 后，这些边界会按“明天作为今天”的日期正常命中。
+            if (todayMode && parsed.hasTomorrow) {
+                Calendar tomorrowCal = (Calendar) cal.clone();
+                tomorrowCal.add(Calendar.DAY_OF_YEAR, 1);
+                for (Course course : parsed.tomorrowCourses) {
+                    long startAt =
+                        localTimeAt(tomorrowCal, zone, course.startMinutes) + BOUNDARY_SLACK_MS;
+                    long endAt =
+                        localTimeAt(tomorrowCal, zone, course.endMinutes) + BOUNDARY_SLACK_MS;
+                    if (startAt > nowMillis) {
+                        best = Math.min(best, startAt);
+                    }
+                    if (endAt > nowMillis) {
+                        best = Math.min(best, endAt);
+                    }
+                }
+            }
             // 2) 高精度模式：进行中课程每分钟刷新一次，让进度条/剩余节数保持分钟级更新。
             //    低功耗模式刻意不加 tick：只在边界刷新，换取最少唤醒。
             if (highPrecision) {
                 double nowMinutes = minutesOfDay(cal);
                 boolean hasOngoing = false;
-                for (Course course : parsed.courses) {
+                for (Course course : currentCourses) {
                     if (nowMinutes >= course.startMinutes && nowMinutes < course.endMinutes) {
                         hasOngoing = true;
                         break;
@@ -510,6 +617,35 @@ public final class WidgetRecompute {
             return parsed;
         }
         JSONArray array = (JSONArray) rawValue;
+        List<Course> courses = parseCourseList(array);
+        if (array.length() > 0 && courses.isEmpty()) {
+            // 数组存在但没有一条可解析：不能当成“今天没课”，回退旧字段更安全。
+            return parsed;
+        }
+        Collections.sort(courses, COURSE_ORDER);
+        parsed.rawMode = true;
+        parsed.isoDate = isoDate;
+        parsed.courses = courses;
+
+        // 1.5.2：可选的明天课程。空数组也是有效数据（明天没课）。
+        String tomorrowIso = optText(data, "tomorrowDate", "");
+        Object tomorrowValue = data.opt("tomorrowCourses");
+        if (isIsoDate(tomorrowIso) && tomorrowValue instanceof JSONArray) {
+            JSONArray tomorrowArray = (JSONArray) tomorrowValue;
+            List<Course> tomorrowCourses = parseCourseList(tomorrowArray);
+            if (tomorrowArray.length() == 0 || !tomorrowCourses.isEmpty()) {
+                parsed.hasTomorrow = true;
+                parsed.tomorrowDate = tomorrowIso;
+                parsed.tomorrowCourses = tomorrowCourses;
+                parsed.tomorrowWeekLabel = optText(data, "tomorrowWeekLabel", "");
+                parsed.tomorrowEmptyText = optText(data, "tomorrowEmptyText", "");
+            }
+        }
+        return parsed;
+    }
+
+    /** 解析原始课程数组；非法项跳过，排序由调用方完成。 */
+    private static List<Course> parseCourseList(JSONArray array) {
         List<Course> courses = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) {
             JSONObject item = array.optJSONObject(i);
@@ -532,15 +668,8 @@ public final class WidgetRecompute {
             }
             courses.add(new Course(name, room, group, time, start, end));
         }
-        if (array.length() > 0 && courses.isEmpty()) {
-            // 数组存在但没有一条可解析：不能当成“今天没课”，回退旧字段更安全。
-            return parsed;
-        }
         Collections.sort(courses, COURSE_ORDER);
-        parsed.rawMode = true;
-        parsed.isoDate = isoDate;
-        parsed.courses = courses;
-        return parsed;
+        return courses;
     }
 
     /** 规避 Android org.json.JSONObject.optString 遇到 JSON null 返回字面量 "null" 的坑。 */
