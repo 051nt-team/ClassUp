@@ -101,6 +101,7 @@ import PrecisionPrompt from './PrecisionPrompt.vue';
 import RealtimePrompt from './RealtimePrompt.vue';
 import CapsuleDiagnostics from './CapsuleDiagnostics.vue';
 import ScrollingText from './ScrollingText.vue';
+import RoomFinder from './RoomFinder.vue';
 import { shouldAutoShowGuide } from './guide';
 import { changelogFor, resolveUpdateNotes } from './changelog';
 import { logDiagnostics } from './diagnostics';
@@ -1692,6 +1693,7 @@ const hudStatus = ref<HudStatus>(createDefaultHudStatus());
 const hudBusy = ref(false);
 const hudError = ref('');
 const showCapsuleDiagnostics = ref(false);
+const showRoomFinder = ref(false);
 const showPrecisionPrompt = ref(false);
 const showRealtimePrompt = ref(false);
 /** 高精度刷新首次询问：只问一次（原生端） */
@@ -1817,7 +1819,7 @@ let lastLoggedHudError = '';
 // ---------- 右下角方形菜单：与底部页签同级，收纳导入/分享/学习/提醒/设置 ----------
 
 interface DockMenuItem {
-	id: 'import' | 'share' | 'appearance' | 'workshop' | 'guide' | 'feedback';
+	id: 'import' | 'share' | 'room' | 'appearance' | 'workshop' | 'guide' | 'feedback';
   label: string;
 }
 
@@ -1829,6 +1831,7 @@ interface DockMenuItem {
 const dockMenuItems: DockMenuItem[] = [
   { id: 'import', label: '导入课表' },
   { id: 'share', label: '分享课表' },
+  { id: 'room', label: '教室查询' },
 	{ id: 'appearance', label: '设置' },
 	{ id: 'workshop', label: '创意工坊' },
 	{ id: 'guide', label: '使用指导' },
@@ -1875,6 +1878,9 @@ function runDockAction(id: DockMenuItem['id']) {
       break;
     case 'share':
       openShare('share');
+      break;
+    case 'room':
+      showRoomFinder.value = true;
       break;
 	case 'appearance':
 		openAppearance();
@@ -2094,6 +2100,7 @@ function isStartupPromptBlocked(): boolean {
 		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
+		showRoomFinder.value ||
 		showCapsuleDiagnostics.value
   );
 }
@@ -2589,6 +2596,7 @@ function isStartupModalActive(): boolean {
 		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
+		showRoomFinder.value ||
 		showCapsuleDiagnostics.value ||
     hudPromptCheckPending
   );
@@ -4521,7 +4529,7 @@ onBeforeUnmount(() => {
             :class="{ open: dockMenuOpen }"
             aria-haspopup="menu"
             :aria-expanded="dockMenuOpen"
-            aria-label="更多功能：导入课表、分享课表、设置"
+            aria-label="更多功能：导入课表、分享课表、教室查询、设置"
             @click.stop="toggleDockMenu"
           >
             <span class="dock-menu-glyph" aria-hidden="true">
@@ -6141,6 +6149,7 @@ onBeforeUnmount(() => {
       initial-subject="意见反馈"
       @close="onAuxPanelClosed"
     />
+    <RoomFinder v-if="showRoomFinder" @close="showRoomFinder = false" />
 
     <div
       v-if="toast"
