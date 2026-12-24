@@ -101,6 +101,7 @@ import PrecisionPrompt from './PrecisionPrompt.vue';
 import RealtimePrompt from './RealtimePrompt.vue';
 import CapsuleDiagnostics from './CapsuleDiagnostics.vue';
 import ScrollingText from './ScrollingText.vue';
+import RoomFinder from './RoomFinder.vue';
 import { shouldAutoShowGuide } from './guide';
 import { changelogFor, resolveUpdateNotes } from './changelog';
 import { logDiagnostics } from './diagnostics';
@@ -1692,6 +1693,9 @@ const hudStatus = ref<HudStatus>(createDefaultHudStatus());
 const hudBusy = ref(false);
 const hudError = ref('');
 const showCapsuleDiagnostics = ref(false);
+const showRoomFinder = ref(false);
+const roomFinderInitialQuery = ref('');
+const roomFinderReturnFocus = ref<HTMLElement | null>(null);
 const showPrecisionPrompt = ref(false);
 const showRealtimePrompt = ref(false);
 /** 高精度刷新首次询问：只问一次（原生端） */
@@ -1817,7 +1821,7 @@ let lastLoggedHudError = '';
 // ---------- 右下角方形菜单：与底部页签同级，收纳导入/分享/学习/提醒/设置 ----------
 
 interface DockMenuItem {
-	id: 'import' | 'share' | 'appearance' | 'workshop' | 'guide' | 'feedback';
+	id: 'import' | 'share' | 'room' | 'appearance' | 'workshop' | 'guide' | 'feedback';
   label: string;
 }
 
@@ -1829,6 +1833,7 @@ interface DockMenuItem {
 const dockMenuItems: DockMenuItem[] = [
   { id: 'import', label: '导入课表' },
   { id: 'share', label: '分享课表' },
+  { id: 'room', label: '教室查询' },
 	{ id: 'appearance', label: '设置' },
 	{ id: 'workshop', label: '创意工坊' },
 	{ id: 'guide', label: '使用指导' },
@@ -1876,6 +1881,9 @@ function runDockAction(id: DockMenuItem['id']) {
     case 'share':
       openShare('share');
       break;
+    case 'room':
+      openRoomFinder();
+      break;
 	case 'appearance':
 		openAppearance();
 		break;
@@ -1889,6 +1897,29 @@ function runDockAction(id: DockMenuItem['id']) {
       openFeedback();
       break;
   }
+}
+
+/** 打开教室查询；传入课程教室编号时直接展示对应路线。 */
+function openRoomFinder(room = '', trigger: Event | HTMLElement | null = null) {
+  const target = trigger instanceof Event ? trigger.currentTarget : trigger;
+  roomFinderReturnFocus.value =
+    target instanceof HTMLElement
+      ? target
+      : (dockMenuBtnEl.value ??
+        (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  roomFinderInitialQuery.value = room;
+  showRoomFinder.value = true;
+}
+
+/** 关闭后把焦点还给入口按钮，避免键盘或读屏用户落到页面开头。 */
+function closeRoomFinder() {
+  const target = roomFinderReturnFocus.value;
+  showRoomFinder.value = false;
+  roomFinderReturnFocus.value = null;
+  void nextTick(() => {
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    else dockMenuBtnEl.value?.focus({ preventScroll: true });
+  });
 }
 
 /** 「设置 → 使用指导」：随时回放基础引导，不改变已读状态判定（回放本身是用户主动行为） */
@@ -2094,6 +2125,7 @@ function isStartupPromptBlocked(): boolean {
 		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
+		showRoomFinder.value ||
 		showCapsuleDiagnostics.value
   );
 }
@@ -2589,6 +2621,7 @@ function isStartupModalActive(): boolean {
 		showFeedback.value ||
 		showWorkshop.value ||
 		showChangelog.value ||
+		showRoomFinder.value ||
 		showCapsuleDiagnostics.value ||
     hudPromptCheckPending
   );
@@ -4088,6 +4121,20 @@ onBeforeUnmount(() => {
                 :animated="fx.courseText"
               />
             </div>
+            <button
+              v-if="todayPanelNextCourseInfo.room"
+              type="button"
+              class="today-room-btn"
+              :title="`查看 ${todayPanelNextCourseInfo.room} 怎么走`"
+              :aria-label="`一键查询 ${todayPanelNextCourseInfo.course.name} 的教室 ${todayPanelNextCourseInfo.room} 怎么走`"
+              @click="openRoomFinder(todayPanelNextCourseInfo.room, $event)"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12z" />
+                <circle cx="12" cy="9" r="2.4" />
+              </svg>
+              <span>查教室</span>
+            </button>
           </div>
           <div
             v-else-if="todayDoneInfo"
@@ -4521,7 +4568,7 @@ onBeforeUnmount(() => {
             :class="{ open: dockMenuOpen }"
             aria-haspopup="menu"
             :aria-expanded="dockMenuOpen"
-            aria-label="更多功能：导入课表、分享课表、设置"
+            aria-label="更多功能：导入课表、分享课表、教室查询、设置"
             @click.stop="toggleDockMenu"
           >
             <span class="dock-menu-glyph" aria-hidden="true">
@@ -6141,6 +6188,11 @@ onBeforeUnmount(() => {
       initial-subject="意见反馈"
       @close="onAuxPanelClosed"
     />
+    <RoomFinder
+      v-if="showRoomFinder"
+      :initial-query="roomFinderInitialQuery"
+      @close="closeRoomFinder"
+    />
 
     <div
       v-if="toast"
@@ -6330,6 +6382,57 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
+}
+
+.today-room-btn {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 5px 11px 5px 9px;
+  border: 1px solid var(--brand-border);
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 140ms ease,
+    transform 120ms ease,
+    opacity 120ms ease;
+}
+
+.today-room-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.today-room-btn:hover {
+  background: rgba(79, 140, 255, 0.2);
+}
+
+.today-room-btn:active {
+  transform: scale(0.96);
+  opacity: 0.75;
+}
+
+.today-room-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 .today-next-empty {
