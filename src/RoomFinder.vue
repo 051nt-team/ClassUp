@@ -13,12 +13,17 @@ const emit = defineEmits<{
   close: [];
 }>();
 
+const props = defineProps<{
+  /** 从课程一键带入的教室编号，例如 FF203；为空时显示常规欢迎态 */
+  initialQuery?: string;
+}>();
+
 const EXAMPLE_CODES = ['FF203', 'FZ208', 'FF410', 'FZ608'] as const;
 const TOTAL_ROOMS = ROOM_LOCATIONS.length;
 const LARGE_ROOMS = ROOM_LOCATIONS.filter((room) => room.kind === 'large').length;
 const SMALL_ROOMS = TOTAL_ROOMS - LARGE_ROOMS;
 
-const query = ref('');
+const query = ref((props.initialQuery ?? '').trim());
 const inputEl = ref<HTMLInputElement | null>(null);
 const activeIndex = ref(-1);
 
@@ -35,6 +40,13 @@ const activeOptionId = computed(() =>
 watch(suggestions, () => {
   activeIndex.value = -1;
 });
+
+watch(
+  () => props.initialQuery,
+  (value) => {
+    query.value = (value ?? '').trim();
+  },
+);
 
 function focusInput() {
   void nextTick(() => {
