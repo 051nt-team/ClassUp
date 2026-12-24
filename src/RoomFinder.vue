@@ -23,9 +23,25 @@ const TOTAL_ROOMS = ROOM_LOCATIONS.length;
 const LARGE_ROOMS = ROOM_LOCATIONS.filter((room) => room.kind === 'large').length;
 const SMALL_ROOMS = TOTAL_ROOMS - LARGE_ROOMS;
 
-const query = ref((props.initialQuery ?? '').trim());
+const MAX_QUERY_LENGTH = 64;
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function safeQuery(value: string | undefined) {
+  return (value ?? '').trim().slice(0, MAX_QUERY_LENGTH);
+}
+
+const query = ref(safeQuery(props.initialQuery));
 const inputEl = ref<HTMLInputElement | null>(null);
+const panelEl = ref<HTMLElement | null>(null);
 const activeIndex = ref(-1);
+const composing = ref(false);
 
 const normalized = computed(() => normalizeRoomQuery(query.value));
 const exactMatch = computed(() => findRoomLocation(query.value));
@@ -33,9 +49,10 @@ const suggestions = computed(() =>
   normalized.value && !exactMatch.value ? searchRoomLocations(query.value, 6) : [],
 );
 const showSuggestions = computed(() => suggestions.value.length > 0);
-const activeOptionId = computed(() =>
-  activeIndex.value >= 0 ? `room-option-${suggestions.value[activeIndex.value]?.code}` : undefined,
-);
+const activeOptionId = computed(() => {
+  const option = suggestions.value[activeIndex.value];
+  return activeIndex.value >= 0 && option ? `room-option-${option.code}` : undefined;
+});
 
 watch(suggestions, () => {
   activeIndex.value = -1;
@@ -44,7 +61,7 @@ watch(suggestions, () => {
 watch(
   () => props.initialQuery,
   (value) => {
-    query.value = (value ?? '').trim();
+    query.value = safeQuery(value);
   },
 );
 
@@ -65,9 +82,51 @@ function clearQuery() {
   focusInput();
 }
 
+function focusableElements() {
+  if (!panelEl.value) return [];
+  return Array.from(panelEl.value.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => element.getClientRects().length > 0 && element.getAttribute('aria-hidden') !== 'true',
+  );
+}
+
+function onPanelKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (composing.value || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    emit('close');
+    return;
+  }
+  if (event.key !== 'Tab') return;
+
+  const items = focusableElements();
+  if (!items.length) {
+    event.preventDefault();
+    panelEl.value?.focus();
+    return;
+  }
+
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  const inside = active instanceof HTMLElement && items.includes(active);
+
+  if (event.shiftKey) {
+    if (active === first || !inside) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !inside) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 function onInputKeydown(event: KeyboardEvent) {
+  if (composing.value || event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
     event.preventDefault();
+    event.stopPropagation();
     emit('close');
     return;
   }
@@ -100,15 +159,17 @@ onMounted(() => {
     class="room-overlay"
     role="presentation"
     @click.self="emit('close')"
-    @keydown.esc.stop.prevent="emit('close')"
   >
     <section
+      ref="panelEl"
       class="room-panel"
       role="dialog"
       aria-modal="true"
+      tabindex="-1"
       aria-labelledby="room-finder-title"
       aria-describedby="room-finder-desc"
       data-testid="room-finder"
+      @keydown="onPanelKeydown"
     >
       <header class="room-head">
         <div>
@@ -144,6 +205,7 @@ onMounted(() => {
           autocomplete="off"
           autocapitalize="characters"
           spellcheck="false"
+          :maxlength="MAX_QUERY_LENGTH"
           placeholder="输入编号，如 FF203 / FZ208"
           aria-label="教室编号"
           role="combobox"
@@ -151,6 +213,8 @@ onMounted(() => {
           aria-autocomplete="list"
           :aria-expanded="showSuggestions"
           :aria-activedescendant="activeOptionId"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
           @keydown="onInputKeydown"
         />
         <button
@@ -277,6 +341,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   padding: 20px 20px 14px;
+  overflow: hidden;
   color: var(--text, #1f2430);
   background: var(--surface, #fff);
   border: 1px solid rgba(255, 255, 255, 0.7);
@@ -444,7 +509,9 @@ onMounted(() => {
 }
 
 .room-body {
-  min-height: 158px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(360px, 46vh);
   margin-top: 12px;
   overflow-y: auto;
   overscroll-behavior: contain;

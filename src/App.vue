@@ -1695,6 +1695,7 @@ const hudError = ref('');
 const showCapsuleDiagnostics = ref(false);
 const showRoomFinder = ref(false);
 const roomFinderInitialQuery = ref('');
+const roomFinderReturnFocus = ref<HTMLElement | null>(null);
 const showPrecisionPrompt = ref(false);
 const showRealtimePrompt = ref(false);
 /** 高精度刷新首次询问：只问一次（原生端） */
@@ -1899,9 +1900,26 @@ function runDockAction(id: DockMenuItem['id']) {
 }
 
 /** 打开教室查询；传入课程教室编号时直接展示对应路线。 */
-function openRoomFinder(room = '') {
+function openRoomFinder(room = '', trigger: Event | HTMLElement | null = null) {
+  const target = trigger instanceof Event ? trigger.currentTarget : trigger;
+  roomFinderReturnFocus.value =
+    target instanceof HTMLElement
+      ? target
+      : (dockMenuBtnEl.value ??
+        (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   roomFinderInitialQuery.value = room;
   showRoomFinder.value = true;
+}
+
+/** 关闭后把焦点还给入口按钮，避免键盘或读屏用户落到页面开头。 */
+function closeRoomFinder() {
+  const target = roomFinderReturnFocus.value;
+  showRoomFinder.value = false;
+  roomFinderReturnFocus.value = null;
+  void nextTick(() => {
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    else dockMenuBtnEl.value?.focus({ preventScroll: true });
+  });
 }
 
 /** 「设置 → 使用指导」：随时回放基础引导，不改变已读状态判定（回放本身是用户主动行为） */
@@ -4109,7 +4127,7 @@ onBeforeUnmount(() => {
               class="today-room-btn"
               :title="`查看 ${todayPanelNextCourseInfo.room} 怎么走`"
               :aria-label="`一键查询 ${todayPanelNextCourseInfo.course.name} 的教室 ${todayPanelNextCourseInfo.room} 怎么走`"
-              @click="openRoomFinder(todayPanelNextCourseInfo.room)"
+              @click="openRoomFinder(todayPanelNextCourseInfo.room, $event)"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12z" />
@@ -6173,7 +6191,7 @@ onBeforeUnmount(() => {
     <RoomFinder
       v-if="showRoomFinder"
       :initial-query="roomFinderInitialQuery"
-      @close="showRoomFinder = false"
+      @close="closeRoomFinder"
     />
 
     <div
